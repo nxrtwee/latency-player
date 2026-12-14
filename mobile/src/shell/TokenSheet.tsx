@@ -54,6 +54,7 @@ export function TokenSheet(): JSX.Element | null {
   if (!req) return null
 
   const isSc = req.service === 'sc'
+  const isSp = req.service === 'sp'
 
   const submit = async (): Promise<void> => {
     const raw = text.trim()
@@ -74,7 +75,7 @@ export function TokenSheet(): JSX.Element | null {
     <div className="modal-backdrop" onMouseDown={() => !busy && settle(null)}>
       <div className="modal m-token" onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <h2>{t(isSc ? 'pasteTokenSc' : 'pasteTokenYm')}</h2>
+          <h2>{t(isSc ? 'pasteTokenSc' : isSp ? 'pasteTokenSp' : 'pasteTokenYm')}</h2>
           <button className="icon-btn" onClick={() => settle(null)} title="Close">
             <CloseIcon size={18} />
           </button>
@@ -82,12 +83,12 @@ export function TokenSheet(): JSX.Element | null {
 
         <div className="modal-body">
           <section className="set-block">
-            <div className="set-label">{isSc ? 'SoundCloud' : t('yandexMusic')}</div>
-            <div className="set-hint">{t(isSc ? 'scTokenHint' : 'ymTokenHint')}</div>
+            <div className="set-label">{isSc ? 'SoundCloud' : isSp ? 'Spotify' : t('yandexMusic')}</div>
+            <div className="set-hint">{t(isSc ? 'scTokenHint' : isSp ? 'spTokenHint' : 'ymTokenHint')}</div>
             {/* Yandex's implicit flow hands the token back in a redirect URL, so
-                the sheet can send the user straight there; SoundCloud has no
-                equivalent public page. */}
-            {!isSc && (
+                the sheet can send the user straight there; SoundCloud/Spotify cookies
+                have no equivalent public redirect page. */}
+            {!isSc && !isSp && (
               <a className="sync-btn ghost" href={OAUTH_URL} target="_blank" rel="noreferrer">
                 {t('ymGetToken')}
               </a>
@@ -97,7 +98,7 @@ export function TokenSheet(): JSX.Element | null {
               rows={3}
               value={text}
               onChange={(e) => setText(e.target.value)}
-              placeholder={isSc ? 'OAuth 2-…' : 'https://…#access_token=… / AQAA…'}
+              placeholder={isSc ? 'OAuth 2-…' : isSp ? 'sp_dc=AQB…' : 'https://…#access_token=… / AQAA…'}
               autoCapitalize="off"
               autoCorrect="off"
               spellCheck={false}

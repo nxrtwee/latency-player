@@ -12,10 +12,12 @@ import { WavePage } from '@renderer/components/WavePage'
 import { InfoPage } from '@renderer/components/InfoPage'
 import { ProfilePage } from '@renderer/components/ProfilePage'
 import { CommentsPage } from '@renderer/components/CommentsPage'
+import { LibraryPage } from '@renderer/components/LibraryPage'
 import { LyricsView } from '@renderer/components/LyricsView'
 import { Settings } from '@renderer/components/Settings'
 import { Equalizer } from '@renderer/components/Equalizer'
 import { RadioSetup } from '@renderer/components/RadioSetup'
+import { UnavailableTrackModal } from '@renderer/components/UnavailableTrackModal'
 import { BgFraming } from '@renderer/components/BgFraming'
 import { Splash } from '@renderer/components/Splash'
 import { TopBar } from './shell/TopBar'
@@ -90,6 +92,7 @@ export function MobileApp(): JSX.Element {
   const generateMixes = usePlayer((s) => s.generateMixes)
   const loadScAuth = usePlayer((s) => s.loadScAuth)
   const loadYmAuth = usePlayer((s) => s.loadYmAuth)
+  const loadSpAuth = usePlayer((s) => s.loadSpAuth)
   const loadMyWave = usePlayer((s) => s.loadMyWave)
   const probeAvailability = usePlayer((s) => s.probeAvailability)
   const resumeSession = usePlayer((s) => s.resumeSession)
@@ -133,6 +136,7 @@ export function MobileApp(): JSX.Element {
       if (resumeSession) restoreQueue()
     })
     void loadYmAuth().then(() => loadMyWave())
+    void loadSpAuth()
     void Promise.all([loadLikes(), loadScAuth()]).then(() => {
       void generateMixes()
       void probeAvailability()
@@ -212,6 +216,8 @@ export function MobileApp(): JSX.Element {
         <ProfilePage />
       ) : source === 'comments' ? (
         <CommentsPage />
+      ) : source === 'library' ? (
+        <LibraryPage />
       ) : (
         <TrackList />
       )}
@@ -278,6 +284,7 @@ export function MobileApp(): JSX.Element {
       {eqOpen && <Equalizer />}
       {radioSetupOpen && <RadioSetup />}
       {framingOpen && <BgFraming />}
+      <UnavailableTrackModal />
       {/* Paste-a-token sign-in: driven imperatively by the shim's scLogin /
           ymLogin, so it renders nothing until a connect button asks. */}
       <TokenSheet />

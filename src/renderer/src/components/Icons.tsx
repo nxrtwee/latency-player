@@ -239,6 +239,44 @@ export const YandexMusicIcon = (p: IconProps): JSX.Element => (
   </Svg>
 )
 
+export const YouTubeMusicIcon = (p: IconProps): JSX.Element => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="9" />
+    <circle cx="12" cy="12" r="5" opacity="0.6" />
+    <polygon points="10.5 9.2 15.2 12 10.5 14.8" fill="currentColor" stroke="none" />
+  </Svg>
+)
+
+export const RealYouTubeMusicIcon = ({
+  size = 18,
+  className,
+  bg = true
+}: {
+  size?: number
+  className?: string
+  bg?: boolean
+}): JSX.Element => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    className={className}
+    aria-hidden="true"
+  >
+    {bg && <circle cx="12" cy="12" r="11" fill="#FF0033" />}
+    <circle
+      cx="12"
+      cy="12"
+      r={bg ? 6.8 : 9}
+      stroke="#fff"
+      strokeWidth={bg ? 1.5 : 1.7}
+      fill={bg ? 'none' : '#FF0033'}
+    />
+    <polygon points="10.2,8.8 15.6,12 10.2,15.2" fill="#fff" />
+  </svg>
+)
+
 // SoundCloud brand mark, redrawn as a flat single-color inline SVG (the official
 // cloud-and-waveform silhouette). Replaces the full-color PNG app-icon, which read
 // as a "sticker" over avatars. Defaults to currentColor so it blends into each
@@ -286,6 +324,41 @@ export const SpotifyIcon = (p: IconProps): JSX.Element => (
     <path d="M8 12.5c2.4-.8 5-.4 7 .8" />
     <path d="M8.5 15.3c1.8-.6 3.8-.3 5.3.6" />
   </Svg>
+)
+
+export const RealSpotifyIcon = ({
+  size = 16,
+  bg = true,
+  className = ''
+}: {
+  size?: number
+  bg?: boolean
+  className?: string
+}): JSX.Element => (
+  <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true">
+    <circle cx="12" cy="12" r="11" fill={bg ? '#1DB954' : '#1ED760'} />
+    <path
+      d="M6.8 9.2c3.5-1.1 8-.7 10.9 1.1"
+      fill="none"
+      stroke="#08120c"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+    />
+    <path
+      d="M7.6 12.4c2.8-.9 6.3-.5 8.7 1"
+      fill="none"
+      stroke="#08120c"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+    />
+    <path
+      d="M8.4 15.4c2.1-.6 4.7-.4 6.5.7"
+      fill="none"
+      stroke="#08120c"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+    />
+  </svg>
 )
 
 export const YouTubeIcon = (p: IconProps): JSX.Element => (
@@ -346,6 +419,18 @@ export const ExpandIcon = (p: IconProps): JSX.Element => (
 export const ChevronDownIcon = (p: IconProps): JSX.Element => (
   <Svg {...p}>
     <path d="m6 9 6 6 6-6" />
+  </Svg>
+)
+
+export const ChevronLeftIcon = (p: IconProps): JSX.Element => (
+  <Svg {...p}>
+    <path d="m15 18-6-6 6-6" />
+  </Svg>
+)
+
+export const ChevronRightIcon = (p: IconProps): JSX.Element => (
+  <Svg {...p}>
+    <path d="m9 18 6-6-6-6" />
   </Svg>
 )
 

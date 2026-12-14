@@ -123,6 +123,7 @@ interface ScTrack {
   duration: number
   artwork_url: string | null
   playback_count?: number
+  publisher_metadata?: { explicit?: boolean }
   user?: { id?: number; username?: string; avatar_url?: string | null }
   media?: { transcodings?: ScTranscoding[] }
   // SoundCloud now gates stream resolution behind a per-track authorization
@@ -165,7 +166,8 @@ function toTrack(sc: ScTrack): Track | null {
           .replace(/-(large|badge|small|tiny|mini)\./, '-t500x500.')
           .replace('-large', '-t500x500')
       : undefined,
-    playCount: sc.playback_count
+    playCount: sc.playback_count,
+    ...(sc.publisher_metadata?.explicit ? { explicit: true } : {})
   }
 }
 

@@ -69,6 +69,7 @@ public class LatencyAuthBridge {
             @Override
             public void run() {
                 checkSoundCloudAuth();
+                checkSpotifyAuth();
                 if (currentDialog != null && currentDialog.isShowing()) {
                     checkHandler.postDelayed(this, 1200);
                 }
@@ -118,7 +119,7 @@ public class LatencyAuthBridge {
         header.addView(closeBtn);
 
         TextView title = new TextView(activity);
-        title.setText("yandex".equals(provider) ? "Яндекс Музыка" : "SoundCloud");
+        title.setText("yandex".equals(provider) ? "Яндекс Музыка" : "spotify".equals(provider) ? "Spotify" : "SoundCloud");
         title.setTextColor(Color.WHITE);
         title.setTextSize(18);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -157,6 +158,8 @@ public class LatencyAuthBridge {
                     }
                 } else if ("soundcloud".equals(provider)) {
                     checkSoundCloudAuth();
+                } else if ("spotify".equals(provider)) {
+                    checkSpotifyAuth();
                 }
                 return false;
             }
@@ -173,6 +176,8 @@ public class LatencyAuthBridge {
                 } else if ("soundcloud".equals(provider)) {
                     injectSoundCloudHook(view);
                     checkSoundCloudAuth();
+                } else if ("spotify".equals(provider)) {
+                    checkSpotifyAuth();
                 }
             }
         });
@@ -190,10 +195,30 @@ public class LatencyAuthBridge {
         if ("yandex".equals(provider)) {
             String clientId = "23cabbbdc6cd418abb4b39c32c41195d";
             authWebView.loadUrl("https://oauth.yandex.ru/authorize?response_type=token&client_id=" + clientId);
+        } else if ("spotify".equals(provider)) {
+            startPeriodicCheck();
+            authWebView.loadUrl("https://accounts.spotify.com/en/login?continue=https%3A%2F%2Fopen.spotify.com%2F");
         } else {
             startPeriodicCheck();
             authWebView.loadUrl("https://soundcloud.com/signin");
         }
+    }
+
+    private void checkSpotifyAuth() {
+        if (!"spotify".equals(currentProvider) || authWebView == null) return;
+        try {
+            String cookieHeader = CookieManager.getInstance().getCookie("https://open.spotify.com");
+            if (cookieHeader == null) return;
+            for (String part : cookieHeader.split(";")) {
+                String trimmed = part.trim();
+                if (trimmed.startsWith("sp_dc=")) {
+                    String val = sanitizeToken(trimmed.substring("sp_dc=".length()).trim());
+                    if (val != null && val.length() > 10) {
+                        sendCandidateToken("spotify", val);
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
     }
 
     private void checkSoundCloudAuth() {

@@ -17,11 +17,14 @@ import {
   FolderIcon,
   SoundCloudIcon,
   YandexIcon,
-  YandexMusicIcon,
+  YouTubeMusicIcon,
+  SpotifyIcon,
   SettingsIcon,
   DownloadIcon,
   CommentIcon
 } from './Icons'
+import { SidebarLibraryIcon } from './LibraryIcons'
+import { handleCoverError } from '../cover'
 
 function CollapseIcon({ collapsed }: { collapsed: boolean }): JSX.Element {
   return (
@@ -245,16 +248,14 @@ export const Sidebar = forwardRef<
           <span>{t('downloaded')}</span>
           {offlineCount > 0 && <span className="nav-badge">{offlineCount}</span>}
         </button>
-        {ymAuth && (
-          <button
-            className={`nav-item ${source === 'wave' ? 'active' : ''}`}
-            onClick={() => setSource('wave')}
-            title={t('myWave')}
-          >
-            <YandexMusicIcon size={18} />
-            <span>{t('myWave')}</span>
-          </button>
-        )}
+        <button
+          className={`nav-item ${source === 'library' ? 'active' : ''}`}
+          onClick={() => setSource('library')}
+          title={t('library')}
+        >
+          <SidebarLibraryIcon size={18} />
+          <span>{t('library')}</span>
+        </button>
       </div>
 
       {showSidebarMixes && mixes.length > 0 && (
@@ -289,7 +290,22 @@ export const Sidebar = forwardRef<
               title={a.name}
             >
               <span className="artist-mini-av">
-                {a.artwork ? <img src={a.artwork} alt="" /> : <span>{a.name[0]}</span>}
+                {a.artwork ? (
+                  <img
+                    key={a.artwork}
+                    src={a.artwork}
+                    alt=""
+                    onError={(e) =>
+                      handleCoverError(e, {
+                        kind: 'artist',
+                        name: a.name,
+                        provider: a.track.providerId
+                      })
+                    }
+                  />
+                ) : (
+                  <span>{a.name[0]}</span>
+                )}
               </span>
               <span className="artist-mini-name">{a.name}</span>
             </button>
@@ -314,6 +330,22 @@ export const Sidebar = forwardRef<
         >
           <YandexIcon size={18} />
           <span>{t('yandexMusic')}</span>
+        </button>
+        <button
+          className={`nav-item ${source === 'info' && infoService === 'youtube' ? 'active' : ''}`}
+          onClick={() => openInfo('youtube')}
+          title="YouTube Music"
+        >
+          <YouTubeMusicIcon size={18} />
+          <span>YouTube Music</span>
+        </button>
+        <button
+          className={`nav-item ${source === 'info' && infoService === 'spotify' ? 'active' : ''}`}
+          onClick={() => openInfo('spotify')}
+          title="Spotify"
+        >
+          <SpotifyIcon size={18} />
+          <span>Spotify</span>
         </button>
       </div>
 

@@ -663,7 +663,7 @@ html.m .pb-right {
    decorative: seeking on a 3px strip under a thumb is a mis-seek waiting to
    happen, and the fullscreen player (one tap on the capsule) has the real
    waveform. `.pb-line` — the accent fill — is styled in styles.css. */
-html.m .pb-seek.line {
+html.m .pb-seek {
   position: absolute;
   left: 0;
   right: 0;
@@ -671,6 +671,18 @@ html.m .pb-seek.line {
   padding: 0;
   border-radius: 0;
   pointer-events: none;
+}
+html.m .pb-seek .pb-time {
+  display: none;
+}
+html.m .pb-seek .slider {
+  height: 3px;
+  padding: 0;
+}
+html.m .pb-seek .slider::-webkit-slider-thumb {
+  width: 0;
+  height: 0;
+  opacity: 0;
 }
 /* Range inputs are a 4px-tall box, which is under half a fingertip. Grow the BOX
    to 20px and clip the (inline, value-driven) gradient back to the 4px content
@@ -2135,17 +2147,18 @@ html.m .ex-sub {
    full-width segmented control instead: equal thirds, nowrap, tighter type. */
 html.m .ex-source {
   width: 100%;
-  gap: 3px;
-  padding: 3px;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
   margin-bottom: 10px;
 }
 html.m .ex-source-auto,
 html.m .ex-source-btn {
-  flex: 1 1 0;
-  min-width: 0;
+  flex: 1 1 auto;
+  min-width: max-content;
   justify-content: center;
   gap: 5px;
-  padding: 8px 6px;
+  padding: 7px 10px;
   font-size: 12px;
   white-space: nowrap;
 }
@@ -2412,4 +2425,136 @@ html.m .lyrics-search-submit {
   justify-content: center;
   padding: 10px 14px;
 }
+
+/* ---------- 20. Library Hub, Horizontal Strips, Unavailable Modal & Badges ---------- */
+
+html.m .hstrip-wrap {
+  gap: 6px;
+}
+html.m .hstrip-arrow {
+  display: none;
+}
+html.m .hstrip-row {
+  grid-auto-columns: minmax(146px, 44vw);
+  gap: 10px;
+  scroll-snap-type: x proximity;
+  padding-bottom: 4px;
+}
+html.m .hstrip-row > * {
+  scroll-snap-align: start;
+}
+
+html.m .lib-page {
+  padding-bottom: 24px;
+}
+html.m .lib-hub-head {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+html.m .lib-hub-title {
+  font-size: 24px;
+}
+html.m .lib-search-box {
+  width: 100%;
+  min-width: 0;
+}
+html.m .lib-cards {
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+html.m .lib-card {
+  padding: 14px;
+}
+html.m .lib-services {
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+html.m .lib-svc-card.spotify-full {
+  grid-column: auto;
+}
+html.m .lib-svc-head {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+html.m .lib-folder-row {
+  padding: 10px 10px;
+  gap: 10px;
+}
+html.m .lib-folder-ph {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+html.m .lib-folder-cover {
+  width: 132px;
+  height: 132px;
+}
+html.m .lib-folder-actions {
+  flex-wrap: wrap;
+}
+
+/* Compact row badges (Explicit E, Unavailable, Linked replacement) */
+html.m .c-title {
+  gap: 8px;
+}
+html.m .t-explicit-badge {
+  width: 14px;
+  height: 14px;
+  font-size: 8.5px;
+  margin-left: -2px;
+}
+html.m .t-unavail-badge,
+html.m .t-alt-badge {
+  padding: 2px 6px;
+  font-size: 10px;
+  gap: 4px;
+}
+
+/* Unavailable track manual replacement modal */
+html.m .alt-modal {
+  width: min(94vw, 520px);
+  max-height: 82vh;
+  padding: 14px;
+  border-radius: 18px;
+}
+html.m .alt-modal-head {
+  gap: 10px;
+}
+html.m .alt-sources {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+html.m .alt-src-btn {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+html.m .alt-search-form {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+html.m .alt-search-form input {
+  min-width: 0;
+  flex: 1 1 160px;
+}
+html.m .alt-row {
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px;
+}
+html.m .alt-row-actions {
+  width: 100%;
+  justify-content: flex-end;
+}
+html.m .alt-row-actions button {
+  min-height: 36px;
+}
+
+/* Settings segmented controls on 390px screens */
+html.m .set-row .mix-toggle {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 

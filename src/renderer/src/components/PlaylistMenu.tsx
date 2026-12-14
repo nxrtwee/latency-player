@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { usePlayer } from '../store'
-import { MoreIcon, RadioIcon } from './Icons'
+import { MoreIcon, RadioIcon, SearchIcon } from './Icons'
 import { useT } from '../i18n'
 import type { Track } from '@shared/types'
 
@@ -14,14 +14,18 @@ export function PlaylistMenu({ track }: { track: Track }): JSX.Element {
   const startTrackRadio = usePlayer((s) => s.startTrackRadio)
   const startArtistRadio = usePlayer((s) => s.startArtistRadio)
   const ymAuth = usePlayer((s) => s.ymAuth)
+  const openAltSourcePicker = usePlayer((s) => s.openAltSourcePicker)
 
   // Seeded radio: Yandex rotor stations (needs a signed-in account), or a
-  // SoundCloud related-seeded autopilot station. Not available for local files.
+  // SoundCloud / YouTube Music related-seeded autopilot station.
   const canTrackRadio =
-    (track.providerId === 'yandex' && !!ymAuth) || track.providerId === 'soundcloud'
+    (track.providerId === 'yandex' && !!ymAuth) ||
+    track.providerId === 'soundcloud' ||
+    track.providerId === 'youtube'
   const canArtistRadio =
     (track.providerId === 'yandex' && !!ymAuth && !!track.artistId) ||
-    track.providerId === 'soundcloud'
+    track.providerId === 'soundcloud' ||
+    track.providerId === 'youtube'
 
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
@@ -65,8 +69,20 @@ export function PlaylistMenu({ track }: { track: Track }): JSX.Element {
 
       {open && (
         <div className="pl-popover" onClick={(e) => e.stopPropagation()}>
-          {(canTrackRadio || canArtistRadio) && (
+          {(canTrackRadio || canArtistRadio || track.unavailable || track.altSource || track.providerId === 'spotify') && (
             <div className="pl-radio">
+              {(track.unavailable || track.altSource || track.providerId === 'spotify') && (
+                <button
+                  className="pl-radio-btn"
+                  onClick={() => {
+                    openAltSourcePicker(track)
+                    setOpen(false)
+                  }}
+                >
+                  <SearchIcon size={15} />
+                  <span>{track.altSource ? t('altChangeSource') : t('altFindSource')}</span>
+                </button>
+              )}
               {canTrackRadio && (
                 <button
                   className="pl-radio-btn"

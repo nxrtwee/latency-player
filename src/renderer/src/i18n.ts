@@ -29,6 +29,12 @@ const dict: Record<string, { en: string; ru: string }> = {
     en: 'Sign in at soundcloud.com, open DevTools → Network → any api-v2 request → copy the Authorization (OAuth …) header and paste it here. On-device auto sign-in comes later.',
     ru: 'Войди на soundcloud.com, открой DevTools → Network → любой запрос к api-v2 → скопируй заголовок Authorization (OAuth …) и вставь сюда. На устройстве авто-вход появится позже.'
   },
+  scViaBrowserBtn: { en: 'Browser / token', ru: 'Через браузер / токен' },
+  scOpenBrowser: { en: 'Open soundcloud.com/signin', ru: 'Открыть soundcloud.com/signin' },
+  scBrowserHint: {
+    en: 'If SoundCloud blocks the built-in window, sign in using your browser, copy the oauth_token cookie (DevTools → Application → Cookies) or Authorization OAuth header, and paste it below:',
+    ru: 'Если SoundCloud блокирует встроенное окно — войдите в браузере, скопируйте cookie oauth_token (DevTools → Application → Cookies) или заголовок Authorization OAuth и вставьте ниже:'
+  },
   ymTokenHint: {
     en: 'Open the Yandex sign-in page, log in, then copy the address bar URL (it contains access_token) and paste it here. The bare token works too. On-device auto sign-in comes later.',
     ru: 'Откройте страницу входа Яндекса, авторизуйтесь, затем скопируйте адрес из строки браузера (он содержит access_token) и вставьте сюда. Можно вставить и сам токен. Авто-вход на устройстве появится позже.'
@@ -269,6 +275,7 @@ const dict: Record<string, { en: string; ru: string }> = {
   signOut: { en: 'Sign out', ru: 'Выйти' },
   signInSc: { en: 'Sign in with SoundCloud', ru: 'Войти через SoundCloud' },
   signInYm: { en: 'Sign in with Yandex', ru: 'Войти через Яндекс' },
+  signInYtm: { en: 'Sign in with Google', ru: 'Войти через Google' },
   yandexMusic: { en: 'Yandex Music', ru: 'Яндекс Музыка' },
   myWave: { en: 'My Wave', ru: 'Моя волна' },
   myWaveSub: { en: 'Personal radio · Yandex Music', ru: 'Персональная волна · Яндекс Музыка' },
@@ -358,6 +365,15 @@ const dict: Record<string, { en: string; ru: string }> = {
     en: 'Works without a VPN in Russia. Without signing in, tracks play 30-second previews; after you sign in with your Yandex account they play in full (subject to your Yandex Plus).',
     ru: 'Работает без VPN в России. Без входа треки играют 30-секундные превью; после входа своим аккаунтом Яндекс — целиком (в рамках вашей подписки Яндекс Плюс).'
   },
+  ytmAccount: { en: 'YouTube Music account', ru: 'Аккаунт YouTube Music' },
+  ytmHint: {
+    en: 'YouTube Music streams via the built-in background player without sign-in. Open the player window if you want to confirm consent/captcha or sign in directly on music.youtube.com.',
+    ru: 'YouTube Music играет через встроенный фоновый плеер без входа. Откройте окно плеера, если нужно подтвердить согласие/капчу или войти прямо на music.youtube.com.'
+  },
+  ytmOpenWindow: {
+    en: 'Open YouTube Music window',
+    ru: 'Открыть окно YouTube Music'
+  },
   connecting: { en: 'Connecting…', ru: 'Подключение…' },
   importLikes: { en: 'Import likes', ru: 'Импортировать лайки' },
   importing: { en: 'Importing…', ru: 'Импорт…' },
@@ -371,15 +387,15 @@ const dict: Record<string, { en: string; ru: string }> = {
   exported: { en: 'Exported', ru: 'Экспортировано' },
   mirrorLikes: { en: 'Mirror likes to services', ru: 'Зеркалировать лайки в сервисы' },
   mirrorLikesSub: {
-    en: 'Liking a track in the player also likes it on its own service (SoundCloud → SoundCloud, Yandex → Yandex). Unliking removes it there too. Changes your real account.',
-    ru: 'Лайк трека в плеере ставит лайк и на его сервисе (SoundCloud → SoundCloud, Yandex → Yandex). Снятие лайка убирает его и там. Меняет ваш реальный аккаунт.'
+    en: 'Liking a track in the player also likes it on its own service (SoundCloud → SoundCloud, Yandex → Yandex, Spotify → Spotify). Unliking removes it there too. Changes your real account.',
+    ru: 'Лайк трека в плеере ставит лайк и на его сервисе (SoundCloud → SoundCloud, Yandex → Yandex, Spotify → Spotify). Снятие лайка убирает его и там. Меняет ваш реальный аккаунт.'
   },
   removedNone: { en: 'Nothing to remove', ru: 'Нечего убирать' },
   // cross-platform likes sync (a JSON file — see shared/sync.ts)
   likesSync: { en: 'Sync likes between devices', ru: 'Синхронизация лайков между устройствами' },
   likesSyncSub: {
-    en: 'Latency has no server, so a file does the job: export your liked tracks — with their exact order — and load that file on the other device. SoundCloud and Yandex tracks travel; local files stay behind.',
-    ru: 'Сервера у Latency нет, поэтому переносит файл: выгрузите любимые треки вместе с их порядком и загрузите этот файл на другом устройстве. Едут треки SoundCloud и Яндекса; локальные файлы остаются.'
+    en: 'Latency has no server, so a file does the job: export your liked tracks — with their exact order — and load that file on the other device. Streaming tracks travel; local files stay behind.',
+    ru: 'Сервера у Latency нет, поэтому переносит файл: выгрузите любимые треки вместе с их порядком и загрузите этот файл на другом устройстве. Стриминговые треки едут; локальные файлы остаются.'
   },
   likesSyncExport: { en: 'Export to file', ru: 'Выгрузить в файл' },
   likesSyncImport: { en: 'Load from file', ru: 'Загрузить из файла' },
@@ -435,6 +451,12 @@ const dict: Record<string, { en: string; ru: string }> = {
     en: 'Resizes the whole interface — smaller fits more on screen',
     ru: 'Меняет размер всего интерфейса — меньше = больше влезает на экран'
   },
+  autoWindowScale: { en: 'Windowed scale', ru: 'Масштаб в оконном режиме' },
+  autoWindowScaleSub: {
+    en: 'Fullscreen is always 100%. Pick Auto (proportional) or a crisp fixed preset for windowed mode (100% disables downscaling on Full HD).',
+    ru: 'Полный экран всегда 100%. Выберите Авто или фиксированный пресет для окна (100% убирает замыливание на Full HD).'
+  },
+  scaleAuto: { en: 'Auto', ru: 'Авто' },
   theme: { en: 'Theme', ru: 'Тема' },
   customColor: { en: 'Custom', ru: 'Свой цвет' },
   language: { en: 'Language', ru: 'Язык' },
@@ -623,6 +645,28 @@ const dict: Record<string, { en: string; ru: string }> = {
     en: 'No results found. Try changing the title or artist name.',
     ru: 'По этому запросу ничего не найдено. Попробуйте изменить название или исполнителя.'
   },
+  lyricsUrlPlaceholder: {
+    en: 'Direct link (LRCLIB, Genius, .lrc / .txt URL or LRCLIB ID)…',
+    ru: 'Прямая ссылка (LRCLIB, Genius, .lrc / .txt или ID LRCLIB)…'
+  },
+  lyricsUrlLoad: { en: 'Load URL', ru: 'По ссылке' },
+  lyricsUrlInvalid: { en: 'Invalid URL', ru: 'Некорректная ссылка' },
+  lyricsUrlCfBlocked: {
+    en: 'Genius blocked automated fetch with Cloudflare. Confirm captcha below or paste an LRCLIB / .lrc / .txt link.',
+    ru: 'Genius защищён капчей Cloudflare. Подтвердите капчу ниже или вставьте ссылку LRCLIB / .lrc / .txt.'
+  },
+  lyricsVerifyGenius: {
+    en: 'Confirm Genius captcha',
+    ru: 'Пройти капчу Genius'
+  },
+  lyricsVerifyingGenius: {
+    en: 'Waiting for captcha…',
+    ru: 'Ожидание капчи…'
+  },
+  lyricsUrlFailed: {
+    en: 'Could not load lyrics from that URL.',
+    ru: 'Не удалось загрузить текст по этой ссылке.'
+  },
   // hotkeys (settings)
   hotkeys: { en: 'Hotkeys', ru: 'Горячие клавиши' },
   hotkeysSub: {
@@ -670,7 +714,108 @@ const dict: Record<string, { en: string; ru: string }> = {
   hkGoHome: { en: 'Go to Home', ru: 'На главную' },
   hkGoExplore: { en: 'Go to Explore', ru: 'К поиску' },
   hkGoLikes: { en: 'Go to Likes', ru: 'К любимому' },
-  hkGoRecent: { en: 'Go to Recently played', ru: 'К недавнему' }
+  hkGoRecent: { en: 'Go to Recently played', ru: 'К недавнему' },
+  // library hub
+  libEyebrow: { en: 'Your Collection', ru: 'Ваша медиатека' },
+  libSubtitle: {
+    en: 'Unified favorites, playlists, and downloads organized cleanly by music service.',
+    ru: 'Любимые треки, плейлисты и офлайн-файлы с разделением по музыкальным сервисам.'
+  },
+  libSearchPlaceholder: {
+    en: 'Filter tracks & playlists across your library…',
+    ru: 'Поиск треков и плейлистов по всей библиотеке…'
+  },
+  libServicesTitle: { en: 'Services & Folders', ru: 'Разделы по сервисам' },
+  libServicesSub: {
+    en: 'Likes stay synced in shared Favorites and automatically split by provider here.',
+    ru: 'Лайки попадают в общее «Любимое» и автоматически разделяются здесь по своим сервисам.'
+  },
+  libBackToAll: { en: 'All Library', ru: 'Вся библиотека' },
+  libLikesFrom: { en: 'Likes from', ru: 'Лайки из' },
+  libPlaylistsFrom: { en: 'Playlists from', ru: 'Плейлисты из' },
+  libOfflineFrom: { en: 'Downloads from', ru: 'Скачанное из' },
+  libLocalFolderDesc: { en: 'Audio files from your disk folders', ru: 'Локальные аудиофайлы на диске' },
+  libYandexGenitive: { en: 'Yandex Music', ru: 'Яндекс Музыки' },
+  libYoutubeGenitive: { en: 'YouTube Music', ru: 'YouTube Music' },
+  libSoundcloudGenitive: { en: 'SoundCloud', ru: 'SoundCloud' },
+  libSpotifyGenitive: { en: 'Spotify', ru: 'Spotify' },
+  libLocalGenitive: { en: 'Local Files', ru: 'Локальной медиатеки' },
+  libImportLikes: { en: 'Import likes', ru: 'Импорт лайков' },
+  libImporting: { en: 'Importing…', ru: 'Импорт…' },
+  libImportedCount: { en: 'Added {n}', ru: 'Добавлено: {n}' },
+  libImportedUpToDate: { en: 'Up to date', ru: 'Уже актуально' },
+  libConnect: { en: 'Connect', ru: 'Подключить' },
+  libConnected: { en: 'Connected', ru: 'Подключён' },
+  libReadyNoLogin: { en: 'Ready without login', ru: 'Готово без входа' },
+  libNotConnected: { en: 'Not connected', ru: 'Не подключён' },
+  libSoon: { en: 'Soon', ru: 'Скоро' },
+  libSpotifyPlaceholderDesc: {
+    en: 'Spotify background player & collection import will arrive in a future update.',
+    ru: 'Интеграция Spotify (лайки, плейлисты и фоновый плеер) появится в ближайшем обновлении.'
+  },
+  libSpotifyComingSoonNotice: {
+    en: 'Spotify integration is planned as a future provider — folders are reserved here.',
+    ru: 'Поддержка Spotify запланирована далее — папки и кнопки уже подготовлены.'
+  },
+  libSavePlaylistToLib: { en: 'Save to playlists', ru: 'Сохранить в плейлисты' },
+  libSavedToPlaylists: { en: 'Saved to Library', ru: 'Сохранено в библиотеку' },
+  libAllServices: { en: 'All services', ru: 'Все сервисы' },
+  libMixed: { en: 'Mixed', ru: 'Смешанный' },
+  libPlaylistsCount: { en: 'playlists', ru: 'плейлистов' },
+  libNoMatchingPlaylists: {
+    en: 'No playlists in this section yet. Create one or save any playlist from a service.',
+    ru: 'В этом разделе пока нет плейлистов. Создайте новый или сохраните плейлист из сервиса.'
+  },
+  libNoMatchingTracks: {
+    en: 'No tracks in this folder yet.',
+    ru: 'В этой папке пока нет треков.'
+  },
+  spAccount: { en: 'Spotify account', ru: 'Аккаунт Spotify' },
+  signInSp: { en: 'Sign in with Spotify', ru: 'Войти через Spotify' },
+  spHint: {
+    en: 'Sign in for likes import, library sync, and Spotify audio playback.',
+    ru: 'Вход открывает импорт лайков, синхронизацию коллекции и воспроизведение аудиопотока Spotify.'
+  },
+  unavailHeader: {
+    en: 'Track unavailable on platform — choose replacement',
+    ru: 'Трек удалён или недоступен — выберите замену'
+  },
+  altLinkedHeader: {
+    en: 'Linked replacement source',
+    ru: 'Источник трека настроен'
+  },
+  altYandexPreviewWarn: {
+    en: 'Yandex Music is not signed in — tracks may play as 30s previews.',
+    ru: 'Вы не вошли в Яндекс Музыку — без входа доступны только 30-секундные превью.'
+  },
+  altSearchPlaceholder: {
+    en: 'Track title and artist…',
+    ru: 'Название трека и автор…'
+  },
+  altReset: { en: 'Reset link', ru: 'Сбросить' },
+  altNoResults: {
+    en: 'Nothing found on this service — try editing the query or another platform.',
+    ru: 'На этой площадке ничего не найдено — попробуйте изменить запрос или выбрать другой сервис.'
+  },
+  altChooseBtn: { en: 'Link', ru: 'Выбрать' },
+  altLinkedBtn: { en: 'Linked', ru: 'Выбрано' },
+  altChooseAndSave: { en: 'Save replacement source', ru: 'Сохранить источник для этого трека' },
+  altChooseAndPlay: { en: 'Save replacement and play now', ru: 'Сохранить и включить сразу' },
+  altFindSource: { en: 'Find on another service', ru: 'Найти на другой площадке' },
+  altChangeSource: { en: 'Change linked source', ru: 'Настроить источник' },
+  searchBtn: { en: 'Search', ru: 'Найти' },
+  spStreamSourceTitle: { en: 'Spotify audio stream source', ru: 'Источник аудиопотока Spotify' },
+  spStreamSourceSub: {
+    en: 'Play exact artist + title matches from other services (without VPN). Falls back to Spotify for exclusive tracks.',
+    ru: 'Воспроизводить точные совпадения (автор + название) через другие площадки (без VPN), иначе через Spotify.'
+  },
+  spStreamAuto: { en: 'Auto', ru: 'Авто' },
+  spStreamYm: { en: 'Yandex', ru: 'Яндекс' },
+  pasteTokenSp: { en: 'Spotify session cookie', ru: 'Токен сессии Spotify' },
+  spTokenHint: {
+    en: 'Paste your sp_dc cookie from open.spotify.com (DevTools → Application → Cookies → sp_dc).',
+    ru: 'Вставьте значение cookie sp_dc с сайта open.spotify.com (DevTools → Application → Cookies → sp_dc).'
+  }
 }
 
 export function t(key: string, lang: Lang): string {

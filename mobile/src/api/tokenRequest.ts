@@ -14,7 +14,7 @@
 //
 // No React here on purpose: the shim is imported before React in main.tsx.
 
-export type TokenService = 'sc' | 'ym'
+export type TokenService = 'sc' | 'ym' | 'sp'
 
 export interface TokenRequest {
   service: TokenService

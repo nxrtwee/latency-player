@@ -1,17 +1,22 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, protocol, net } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, protocol, net, screen } from 'electron'
 import { join, basename } from 'path'
 import { readFileSync, writeFileSync, promises as fsp } from 'fs'
 import { pathToFileURL } from 'url'
 import * as library from './library'
 import * as soundcloud from './soundcloud'
 import * as yandex from './yandex'
+import * as ytmusic from './ytmusic'
+import * as ytmPlayer from './ytmPlayer'
+import * as spotify from './spotify'
+import * as spPlayer from './spPlayer'
 import * as likes from './likes'
 import * as playlists from './playlists'
 import * as lyrics from './lyrics'
 import * as discord from './discord'
 import * as nowplaying from './nowplaying'
 import * as offline from './offline'
-import type { Track } from '../shared/types'
+import * as crossSource from './crossSource'
+import type { CoverFallbackRequest, SpotifyStreamSource, Track } from '../shared/types'
 
 // Branding: display name is "Latency", but pin userData to a stable path so the
 // rename doesn't orphan existing data (likes, playlists, SoundCloud auth).
@@ -25,13 +30,72 @@ app.setAppUserModelId('com.latency.app')
 // Small startup prefs file (read synchronously before the app is ready, which
 // some Chromium switches require). Kept separate from the renderer's
 // localStorage because those decisions must be made before any window exists.
+type WindowScaleMode = 'auto' | '100' | '90' | '85' | '80' | '75'
+
 const prefsPath = join(app.getPath('userData'), 'prefs.json')
-function readPrefs(): { hwAccel?: boolean } {
+function readPrefs(): {
+  hwAccel?: boolean
+  autoWindowScale?: boolean
+  windowScaleMode?: WindowScaleMode
+} {
   try {
     return JSON.parse(readFileSync(prefsPath, 'utf-8'))
   } catch {
     return {}
   }
+}
+function resolveScaleMode(p = readPrefs()): WindowScaleMode {
+  if (
+    p.windowScaleMode === 'auto' ||
+    p.windowScaleMode === '100' ||
+    p.windowScaleMode === '90' ||
+    p.windowScaleMode === '85' ||
+    p.windowScaleMode === '80' ||
+    p.windowScaleMode === '75'
+  ) {
+    return p.windowScaleMode
+  }
+  return p.autoWindowScale === false ? '100' : 'auto'
+}
+function writePrefs(patch: {
+  hwAccel?: boolean
+  autoWindowScale?: boolean
+  windowScaleMode?: WindowScaleMode
+}): void {
+  const next = { ...readPrefs(), ...patch }
+  try {
+    writeFileSync(prefsPath, JSON.stringify(next))
+  } catch {
+    /* ignore */
+  }
+}
+
+function minSizeForScale(mode: WindowScaleMode): [number, number] {
+  if (mode === '100') return [1280, 800]
+  if (mode === 'auto') return [960, 580]
+  const factor = Number(mode) / 100
+  return [Math.max(840, Math.round(1280 * factor)), Math.max(520, Math.round(800 * factor))]
+}
+
+function applyWindowScale(win: BrowserWindow | null): void {
+  if (!win || win.isDestroyed()) return
+  const mode = resolveScaleMode()
+  if (mode === '100' || win.isMaximized() || win.isFullScreen()) {
+    win.webContents.setZoomFactor(1)
+    return
+  }
+  if (mode !== 'auto') {
+    win.webContents.setZoomFactor(Number(mode) / 100)
+    return
+  }
+  const bounds = win.getBounds()
+  const disp = screen.getDisplayMatching(bounds)
+  const refW = Math.max(1280, disp.workAreaSize.width || 1920)
+  const refH = Math.max(760, disp.workAreaSize.height || 1040)
+  const [cw, ch] = win.getContentSize()
+  const raw = Math.min(cw / refW, ch / refH)
+  const clamped = Math.max(0.5, Math.min(1, Math.round(raw * 100) / 100))
+  win.webContents.setZoomFactor(clamped)
 }
 // Hardware acceleration: default on. If the user turned it off (Settings →
 // needs restart), disable Chromium's GPU compositor before ready — this stops
@@ -59,12 +123,13 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 function createWindow(): void {
+  const [minW, minH] = minSizeForScale(resolveScaleMode())
   const win = new BrowserWindow({
     width: 1500,
     height: 900,
-    // Floor sized so the three-column layout + resizers never overlap.
-    minWidth: 1280,
-    minHeight: 800,
+    // Allow smaller windows when proportional/preset scaling is active so 1280px CSS still fits.
+    minWidth: minW,
+    minHeight: minH,
     title: 'Latency',
     // Windows: multi-size .ico so the taskbar / Alt-Tab gets a crisp 16/24/32 px
     // bitmap instead of badly downscaling the 1030px PNG (see build/make-ico.cjs).
@@ -83,8 +148,21 @@ function createWindow(): void {
 
   const sendMaximized = (): void =>
     win.webContents.send('window:maximized', win.isMaximized())
-  win.on('maximize', sendMaximized)
-  win.on('unmaximize', sendMaximized)
+  const syncScale = (): void => applyWindowScale(win)
+
+  win.on('maximize', () => {
+    sendMaximized()
+    syncScale()
+  })
+  win.on('unmaximize', () => {
+    sendMaximized()
+    syncScale()
+  })
+  win.on('enter-full-screen', syncScale)
+  win.on('leave-full-screen', syncScale)
+  win.on('resize', syncScale)
+  win.on('moved', syncScale)
+  win.webContents.on('did-finish-load', syncScale)
 
   mainWindow = win
   win.on('closed', () => {
@@ -107,15 +185,51 @@ function registerMediaProtocol(): void {
   // as cross-origin. Bodies stream through as-is, so Range requests / seeking work.
   protocol.handle('media', async (request) => {
     const url = new URL(request.url)
+    if (url.host === 'ytm') {
+      const videoId = decodeURIComponent(url.pathname.replace(/^\//, ''))
+      return ytmusic.serveYtmMediaRequest(videoId, request.headers.get('range'))
+    }
     let target: string
+    let fetchHeaders: Headers
+    let userAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
     if (url.host === 'remote') {
       // The full https URL is percent-encoded into the path.
       target = decodeURIComponent(url.pathname.replace(/^\//, ''))
+      // Never forward Electron's Origin (file:// / 127.0.0.1) or Sec-Fetch-*
+      // headers to external CDNs — Chromium net.fetch throws net::ERR_FAILED on
+      // hosts like googlevideo.com when Origin: file:// is present.
+      fetchHeaders = new Headers()
+      for (const h of ['range', 'if-range', 'if-modified-since', 'if-none-match', 'accept']) {
+        const val = request.headers.get(h)
+        if (val) fetchHeaders.set(h, val)
+      }
+      // YouTube's googlevideo CDN rejects open-ended `bytes=0-` on some clients
+      // with 403 and checks User-Agent against the `c=` client param.
+      try {
+        const u = new URL(target)
+        if (u.hostname.endsWith('.googlevideo.com')) {
+          const clientParam = u.searchParams.get('c')
+          if (clientParam === 'IOS') userAgent = ytmusic.IOS_UA
+          else if (clientParam === 'ANDROID_VR') userAgent = ytmusic.ANDROID_VR_UA
+          const reqRange = fetchHeaders.get('range') || 'bytes=0-'
+          const m = reqRange.match(/^bytes=(\d+)-(\d*)$/i)
+          if (m && !m[2]) {
+            const start = Number(m[1])
+            const chunk = 1024 * 1024
+            fetchHeaders.set('range', `bytes=${start}-${start + chunk - 1}`)
+          }
+        }
+      } catch {
+        /* ignore malformed target URL */
+      }
+      fetchHeaders.set('User-Agent', userAgent)
     } else {
       const rawPath = decodeURIComponent(url.pathname).replace(/^\//, '')
       target = pathToFileURL(rawPath).toString()
+      fetchHeaders = request.headers
     }
-    const res = await net.fetch(target, { headers: request.headers })
+    const res = await net.fetch(target, { headers: fetchHeaders })
     const headers = new Headers(res.headers)
     headers.set('Access-Control-Allow-Origin', '*')
     headers.set('Access-Control-Expose-Headers', '*')
@@ -127,6 +241,11 @@ function registerMediaProtocol(): void {
       else if (p.endsWith('.png')) headers.set('Content-Type', 'image/png')
       else if (p.endsWith('.webp')) headers.set('Content-Type', 'image/webp')
       else if (p.endsWith('.mp3')) headers.set('Content-Type', 'audio/mpeg')
+      else if (p.endsWith('.m4a') || p.endsWith('.mp4')) headers.set('Content-Type', 'audio/mp4')
+      else if (p.endsWith('.ogg') || p.endsWith('.oga')) headers.set('Content-Type', 'audio/ogg')
+      else if (p.endsWith('.webm')) headers.set('Content-Type', 'audio/webm')
+      else if (p.endsWith('.flac')) headers.set('Content-Type', 'audio/flac')
+      else if (p.endsWith('.wav')) headers.set('Content-Type', 'audio/wav')
     }
     return new Response(res.body, {
       status: res.status,
@@ -167,6 +286,8 @@ function registerIpc(): void {
   ipcMain.handle('sc:relatedArtists', (_e, trackId: string) => soundcloud.relatedArtists(trackId))
   ipcMain.handle('sc:comments', (_e, trackId: string) => soundcloud.getComments(trackId))
   ipcMain.handle('sc:login', () => soundcloud.login())
+  ipcMain.handle('sc:loginWithToken', (_e, token: string) => soundcloud.loginWithToken(token))
+  ipcMain.handle('sc:openBrowserSignin', () => soundcloud.openBrowserSignin())
   ipcMain.handle('sc:logout', () => soundcloud.logout())
   ipcMain.handle('sc:me', () => soundcloud.getMe())
   ipcMain.handle('sc:isAuthed', () => soundcloud.isAuthed())
@@ -207,16 +328,107 @@ function registerIpc(): void {
   ipcMain.handle('ym:trackWave', (_e, trackId: string, queueId?: string) =>
     yandex.getTrackWave(trackId, queueId)
   )
-  ipcMain.handle(
-    'ym:waveFeedback',
+  ipcMain.handle('ym:waveFeedback',
     (_e, stationId: string, type: 'trackStarted' | 'trackFinished', trackId: string, seconds?: number) =>
       yandex.waveTrackFeedback(stationId, type, trackId, seconds)
+  )
+
+  ipcMain.handle('ytm:search', (_e, query: string) => ytmusic.search(query))
+  ipcMain.handle('ytm:searchArtists', (_e, query: string) => ytmusic.searchArtists(query))
+  ipcMain.handle('ytm:searchAlbums', (_e, query: string) => ytmusic.searchAlbums(query))
+  ipcMain.handle('ytm:searchPlaylists', (_e, query: string) => ytmusic.searchPlaylists(query))
+  ipcMain.handle('ytm:artist', (_e, artistId: string) => ytmusic.getArtist(artistId))
+  ipcMain.handle('ytm:trackArtist', (_e, videoId: string) => ytmusic.getTrackArtist(videoId))
+  ipcMain.handle('ytm:artistTracks', (_e, artistId: string) => ytmusic.getArtistTracks(artistId))
+  ipcMain.handle('ytm:similarArtists', (_e, artistId: string) => ytmusic.getSimilarArtists(artistId))
+  ipcMain.handle('ytm:artistAlbums', (_e, artistId: string) => ytmusic.getArtistAlbums(artistId))
+  ipcMain.handle('ytm:albumTracks', (_e, albumId: string) => ytmusic.getAlbumTracks(albumId))
+  ipcMain.handle('ytm:related', (_e, videoId: string) => ytmusic.relatedTracks(videoId))
+  ipcMain.handle('ytm:artistRadio', (_e, artistId: string) => ytmusic.getArtistRadio(artistId))
+  ipcMain.handle('ytm:reachable', () => ytmusic.reachable())
+  ipcMain.handle('ytm:resolveStream', (_e, videoId: string) => ytmusic.resolveStream(videoId))
+  ipcMain.handle('ytm:login', () => ytmusic.login())
+  ipcMain.handle('ytm:logout', () => ytmusic.logout())
+  ipcMain.handle('ytm:me', () => ytmusic.getUserInfo())
+  ipcMain.handle('ytm:isAuthed', () => ytmusic.hasAccount())
+  ipcMain.handle('ytm:webPlayTrack', (_e, videoId: string, sessionId: number, initialVolume?: number) =>
+    ytmPlayer.playTrack(videoId, sessionId, initialVolume)
+  )
+  ipcMain.handle('ytm:webPlay', (_e, sessionId: number) => ytmPlayer.play(sessionId))
+  ipcMain.handle('ytm:webPause', (_e, sessionId: number) => ytmPlayer.pause(sessionId))
+  ipcMain.handle('ytm:webSeek', (_e, sessionId: number, sec: number) =>
+    ytmPlayer.seek(sessionId, sec)
+  )
+  ipcMain.handle('ytm:webSetVolume', (_e, sessionId: number, vol: number) =>
+    ytmPlayer.setVolume(sessionId, vol)
+  )
+  ipcMain.handle('ytm:webStop', (_e, sessionId?: number) => ytmPlayer.stop(sessionId))
+  ipcMain.handle('ytm:showPlayerWindow', (_e, url?: string) => ytmPlayer.showWindow(url))
+
+  ipcMain.handle('sp:search', (_e, query: string) => spotify.search(query))
+  ipcMain.handle('sp:searchArtists', (_e, query: string) => spotify.searchArtists(query))
+  ipcMain.handle('sp:searchAlbums', (_e, query: string) => spotify.searchAlbums(query))
+  ipcMain.handle('sp:searchPlaylists', (_e, query: string) => spotify.searchPlaylists(query))
+  ipcMain.handle('sp:artist', (_e, artistId: string) => spotify.artist(artistId))
+  ipcMain.handle('sp:trackArtist', (_e, trackId: string) => spotify.trackArtist(trackId))
+  ipcMain.handle('sp:artistTracks', (_e, artistId: string) => spotify.artistTracks(artistId))
+  ipcMain.handle('sp:similarArtists', (_e, artistId: string) => spotify.similarArtists(artistId))
+  ipcMain.handle('sp:artistAlbums', (_e, artistId: string) => spotify.artistAlbums(artistId))
+  ipcMain.handle('sp:albumTracks', (_e, albumId: string, kind?: 'album' | 'playlist') =>
+    spotify.albumTracks(albumId, kind)
+  )
+  ipcMain.handle('sp:reachable', () => spotify.reachable())
+  ipcMain.handle('sp:login', async () => {
+    spPlayer.resetSession()
+    return spotify.login()
+  })
+  ipcMain.handle('sp:logout', async () => {
+    spPlayer.resetSession()
+    await spotify.logout()
+  })
+  ipcMain.handle('sp:me', () => spotify.me())
+  ipcMain.handle('sp:isAuthed', () => spotify.isAuthed())
+  ipcMain.handle('sp:myLikes', () => spotify.myLikes())
+  ipcMain.handle('sp:myPlaylists', () => spotify.myPlaylists())
+  ipcMain.handle('sp:setLike', (_e, trackId: string, liked: boolean) =>
+    spotify.setLike(trackId, liked)
+  )
+  ipcMain.handle('sp:webPlayTrack', (_e, trackId: string, sessionId: number, initialVolume?: number) =>
+    spPlayer.playTrack(trackId, sessionId, initialVolume)
+  )
+  ipcMain.handle('sp:webPlay', (_e, sessionId: number) => spPlayer.play(sessionId))
+  ipcMain.handle('sp:webPause', (_e, sessionId: number) => spPlayer.pause(sessionId))
+  ipcMain.handle('sp:webSeek', (_e, sessionId: number, sec: number) => spPlayer.seek(sessionId, sec))
+  ipcMain.handle(
+    'sp:resolveCrossSource',
+    (_e, track: Track, mode: SpotifyStreamSource) =>
+      crossSource.resolveSpotifyCrossSourceStreamTrack(track, mode)
+  )
+  ipcMain.handle('covers:resolveFallback', (_e, req: CoverFallbackRequest) =>
+    crossSource.resolveCoverFallbackUrl(req)
+  )
+  ipcMain.handle('sp:webSetVolume', (_e, sessionId: number, vol: number) =>
+    spPlayer.setVolume(sessionId, vol)
+  )
+  ipcMain.handle('sp:webStop', (_e, sessionId?: number) => spPlayer.stop(sessionId))
+  ipcMain.handle('lyrics:verifyGenius', (_e, targetUrl?: string) =>
+    lyrics.verifyGeniusChallenge(targetUrl)
   )
 
   ipcMain.handle('likes:get', () => likes.getLikes())
   ipcMain.handle('likes:toggle', (_e, track: Track) => likes.toggle(track))
   ipcMain.handle('likes:addMany', (_e, tracks: Track[]) => likes.addMany(tracks))
   ipcMain.handle('likes:setAll', (_e, tracks: Track[]) => likes.setAll(tracks))
+  ipcMain.handle('likes:refreshAvailability', (_e, tracks: Track[]) =>
+    likes.refreshAvailability(tracks)
+  )
+  ipcMain.handle('track:updateMeta', async (_e, track: Track) => {
+    const [nextLikes, nextPlaylists] = await Promise.all([
+      likes.updateTrack(track),
+      playlists.updateTrack(track)
+    ])
+    return { likes: nextLikes, playlists: nextPlaylists }
+  })
   ipcMain.handle('likes:removeProvider', (_e, providerId: Track['providerId']) =>
     likes.removeByProvider(providerId)
   )
@@ -243,6 +455,19 @@ function registerIpc(): void {
   ipcMain.handle('window:isMaximized', (e) =>
     BrowserWindow.fromWebContents(e.sender)?.isMaximized() ?? false
   )
+  ipcMain.handle('window:setAutoScale', (_e, modeOrEnable: WindowScaleMode | boolean) => {
+    const mode: WindowScaleMode =
+      modeOrEnable === true
+        ? 'auto'
+        : modeOrEnable === false
+          ? '100'
+          : modeOrEnable
+    writePrefs({ windowScaleMode: mode, autoWindowScale: mode !== '100' })
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    const [mw, mh] = minSizeForScale(mode)
+    mainWindow.setMinimumSize(mw, mh)
+    applyWindowScale(mainWindow)
+  })
 
   ipcMain.handle('settings:getLaunchAtStartup', () => app.getLoginItemSettings().openAtLogin)
   ipcMain.handle('settings:setLaunchAtStartup', (_e, enable: boolean) => {
@@ -251,13 +476,7 @@ function registerIpc(): void {
 
   ipcMain.handle('settings:getHardwareAcceleration', () => readPrefs().hwAccel !== false)
   ipcMain.handle('settings:setHardwareAcceleration', (_e, enable: boolean) => {
-    const prefs = readPrefs()
-    prefs.hwAccel = enable
-    try {
-      writeFileSync(prefsPath, JSON.stringify(prefs))
-    } catch {
-      /* ignore */
-    }
+    writePrefs({ hwAccel: enable })
   })
   ipcMain.handle('app:relaunch', () => {
     app.relaunch()
@@ -340,8 +559,8 @@ function registerIpc(): void {
   )
   ipcMain.handle(
     'lyrics:searchCandidates',
-    (_e, title: string, artist: string, durationSec?: number) =>
-      lyrics.searchLyricsCandidates(title, artist, durationSec)
+    (_e, title: string, artist: string, durationSec?: number, allowTitleFallback?: boolean) =>
+      lyrics.searchLyricsCandidates(title, artist, durationSec, allowTitleFallback)
   )
   ipcMain.handle(
     'lyrics:applyCandidate',
@@ -352,6 +571,11 @@ function registerIpc(): void {
       durationSec: number | undefined,
       candidate: lyrics.LyricsCandidate
     ) => lyrics.applyLyricsCandidate(title, artist, durationSec, candidate)
+  )
+  ipcMain.handle(
+    'lyrics:fromUrl',
+    (_e, title: string, artist: string, durationSec: number | undefined, url: string) =>
+      lyrics.applyLyricsFromUrl(title, artist, durationSec, url)
   )
 
   ipcMain.handle('offline:list', () => offline.listIds())
@@ -369,10 +593,18 @@ function registerIpc(): void {
   ipcMain.on('discord:update', (_e, activity: discord.DiscordActivity | null) =>
     discord.update(activity)
   )
-  ipcMain.on('nowplaying:update', (_e, np: nowplaying.NowPlaying | null) => nowplaying.update(np))
+  ipcMain.on('nowplaying:update', (_e, np: nowplaying.NowPlaying | null) => {
+    nowplaying.update(np)
+    ytmPlayer.setMirrorMetadata(np)
+    spPlayer.setMirrorMetadata(np)
+  })
 
   ipcMain.handle('playlists:get', () => playlists.getAll())
-  ipcMain.handle('playlists:create', (_e, name: string) => playlists.create(name))
+  ipcMain.handle(
+    'playlists:create',
+    (_e, name: string, originProvider?: Track['providerId']) =>
+      playlists.create(name, originProvider)
+  )
   ipcMain.handle('playlists:rename', (_e, id: string, name: string) => playlists.rename(id, name))
   ipcMain.handle('playlists:remove', (_e, id: string) => playlists.remove(id))
   ipcMain.handle('playlists:addTrack', (_e, id: string, track: Track) =>
@@ -419,7 +651,30 @@ app.whenReady().then(async () => {
   await playlists.init()
   await discord.init()
   await offline.init()
+  ytmPlayer.setEventSink((ev) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('ytm:playerEvent', ev)
+    }
+  })
+  ytmPlayer.setSmtcSink((action, arg) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('smtc:action', action, arg)
+    }
+  })
+  spPlayer.setEventSink((ev) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('sp:playerEvent', ev)
+    }
+  })
+  spPlayer.setSmtcSink((action, arg) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('smtc:action', action, arg)
+    }
+  })
   createWindow()
+  // Silently pre-warm background web players after initial paint
+  setTimeout(() => ytmPlayer.warmup(), 2500)
+  setTimeout(() => spPlayer.warmup(), 4200)
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -432,4 +687,9 @@ app.on('window-all-closed', () => {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll()
+  ytmPlayer.dispose()
+  ytmusic.dispose()
+  spPlayer.dispose()
+  spotify.dispose()
+  lyrics.dispose()
 })

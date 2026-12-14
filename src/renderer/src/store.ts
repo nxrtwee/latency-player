@@ -1,7 +1,17 @@
 import { create } from 'zustand'
-import type { Album, Artist, Playlist, Track } from '@shared/types'
+import type { Album, Artist, Playlist, ProviderId, SpotifyStreamSource, Track } from '@shared/types'
 import type { PlaybackCallbacks, PlaybackHandle } from './providers/types'
 import { getProvider } from './providers/registry'
+import { setSpotifyStreamMode } from './providers/spotify'
+import { getTrackArtists } from './artists'
+import {
+  clearAllPreloadedLyricsCache,
+  fetchAndCacheArtist,
+  getCachedArtistById,
+  getCachedArtistByName,
+  preloadTrackContext,
+  resolveAndCacheArtistByName
+} from './preloadCache'
 import { makeupGainDb, DEFAULT_TARGET_LUFS } from '@shared/loudness'
 import {
   arrangeRadio,
@@ -58,6 +68,7 @@ export type Source =
   | 'home'
   | 'explore'
   | 'activity'
+  | 'library'
   | 'local'
   | 'likes'
   | 'playlist'
@@ -70,7 +81,15 @@ export type Source =
   | 'mix'
   | 'wave'
   | 'profile'
-export type InfoService = 'soundcloud' | 'yandex'
+
+export type LibraryFocus =
+  | { kind: 'likes'; provider?: ProviderId }
+  | { kind: 'playlists'; provider?: ProviderId }
+  | { kind: 'offline'; provider?: ProviderId }
+  | { kind: 'local' }
+export type WindowScaleMode = 'auto' | '100' | '90' | '85' | '80' | '75'
+export type InfoService = 'soundcloud' | 'yandex' | 'youtube' | 'spotify'
+export type SearchSource = 'soundcloud' | 'yandex' | 'youtube' | 'spotify'
 export type PlayedTrack = Track & { playedAt: number }
 export interface Mix {
   id: string
@@ -115,6 +134,9 @@ interface PlayerState {
   offlineIds: string[]
   offlineTracks: Track[]
   downloading: string[]
+  altSourcePickerTrack: Track | null
+  openAltSourcePicker: (track: Track | null) => void
+  setTrackAltSource: (track: Track, altSource: Track | null) => Promise<void>
 
   // recently played (most-recent first), with play timestamps
   recentlyPlayed: PlayedTrack[]
@@ -122,18 +144,22 @@ interface PlayerState {
   // not track durations) — drives the "listening time" stat
   listenedSec: number
 
-  // playlists
+  // playlists & library drill-down
   playlists: Playlist[]
+  libraryFocus: LibraryFocus | null
 
   // track search (provider chosen via searchSource)
-  searchSource: 'soundcloud' | 'yandex'
+  searchSource: SearchSource
   // Smart availability: which backends are reachable for THIS user. SoundCloud
   // is RKN-blocked in RU without a VPN → the app auto-picks a working source and
   // falls back on stream failure, instead of asking the user to choose.
   scReachable: boolean
   ymReachable: boolean
+  ytmReachable: boolean
+  spReachable: boolean
   availabilityChecked: boolean
   autoSource: boolean
+  spotifyStreamSource: SpotifyStreamSource
   searchQuery: string
   searchResults: Track[]
   searchArtists: Artist[]
@@ -186,6 +212,14 @@ interface PlayerState {
   // yandex music account
   ymAuth: Artist | null
   ymConnecting: boolean
+
+  // youtube music account (optional — resolves anti-bot stream checks)
+  ytmAuth: Artist | null
+  ytmConnecting: boolean
+
+  // spotify account
+  spAuth: Artist | null
+  spConnecting: boolean
 
   // local profile (overrides SoundCloud identity when set)
   profileName: string
@@ -289,6 +323,8 @@ interface PlayerState {
   // real lever against a weak GPU being driven every frame. Source of truth is
   // a main-process prefs file; this mirrors it for the toggle UI (loadPrefs).
   hwAccel: boolean
+  /** Windowed UI zoom mode: automatic proportional ratio or manual preset (%). */
+  windowScaleMode: WindowScaleMode
 
   // playback
   queue: Track[]
@@ -315,6 +351,7 @@ interface PlayerState {
 
   // navigation actions
   setSource: (source: Source) => void
+  openLibrary: (focus?: LibraryFocus | null) => void
   /** Reopen the previous place. No-op with an empty history. */
   goBack: () => void
   openPlaylist: (id: string) => void
@@ -322,7 +359,8 @@ interface PlayerState {
 
   // playlist actions
   loadPlaylists: () => Promise<void>
-  createPlaylist: (name: string) => Promise<Playlist>
+  createPlaylist: (name: string, originProvider?: ProviderId) => Promise<Playlist>
+  saveServicePlaylist: (name: string, tracks: Track[], originProvider?: ProviderId) => Promise<Playlist>
   renamePlaylist: (id: string, name: string) => Promise<void>
   deletePlaylist: (id: string) => Promise<void>
   addToPlaylist: (id: string, track: Track) => Promise<void>
@@ -340,11 +378,12 @@ interface PlayerState {
 
   // track search actions
   runSearch: (query: string) => Promise<void>
-  setSearchSource: (source: 'soundcloud' | 'yandex') => void
+  setSearchSource: (source: SearchSource) => void
   // Probe SC/YM reachability at startup and pick a working default source.
   probeAvailability: () => Promise<void>
   // Toggle auto (smart) vs manual source selection.
   setAutoSource: (auto: boolean) => void
+  setSpotifyStreamSource: (mode: SpotifyStreamSource) => void
   // Re-resolve a track that failed to play on the other backend and swap it in.
   playFromOtherSource: (track: Track, queueIndex: number) => Promise<void>
 
@@ -354,6 +393,7 @@ interface PlayerState {
 
   // artist navigation
   openArtist: (artist: Artist) => Promise<void>
+  openArtistByName: (name: string, provider: ProviderId) => Promise<void>
   openArtistFromTrack: (track: Track) => Promise<void>
   openAlbum: (album: Album) => Promise<void>
 
@@ -365,6 +405,7 @@ interface PlayerState {
   // soundcloud account
   loadScAuth: () => Promise<void>
   connectSoundCloud: () => Promise<void>
+  connectSoundCloudWithToken: (token: string) => Promise<boolean>
   disconnectSoundCloud: () => Promise<void>
 
   // yandex music account
@@ -372,11 +413,22 @@ interface PlayerState {
   connectYandex: () => Promise<void>
   disconnectYandex: () => Promise<void>
 
+  // youtube music account
+  loadYtmAuth: () => Promise<void>
+  connectYouTube: () => Promise<void>
+  disconnectYouTube: () => Promise<void>
+
+  // spotify account
+  loadSpAuth: () => Promise<void>
+  connectSpotify: () => Promise<void>
+  disconnectSpotify: () => Promise<void>
+
   // import liked tracks from a service into the local likes; returns count added
   importYandexLikes: () => Promise<number>
   importSoundcloudLikes: () => Promise<number>
+  importSpotifyLikes: () => Promise<number>
   // remove previously-imported likes of a provider from the global likes; returns count removed
-  removeImportedLikes: (provider: 'soundcloud' | 'yandex') => Promise<number>
+  removeImportedLikes: (provider: 'soundcloud' | 'yandex' | 'spotify') => Promise<number>
 
   // yandex personal radio ("My Wave")
   loadMyWave: () => Promise<void>
@@ -459,6 +511,7 @@ interface PlayerState {
   setMirrorLikes: (v: boolean) => void
   setLaunchAtStartup: (v: boolean) => Promise<void>
   setHwAccel: (v: boolean) => Promise<void>
+  setWindowScaleMode: (mode: WindowScaleMode) => void
   loadPrefs: () => Promise<void>
   clearLyricsCache: () => Promise<void>
   clearMixesCache: () => Promise<void>
@@ -467,7 +520,7 @@ interface PlayerState {
   loadLikes: () => Promise<void>
   toggleLike: (track: Track) => Promise<void>
   exportLikesToServices: (
-    provider: 'soundcloud' | 'yandex',
+    provider: 'soundcloud' | 'yandex' | 'spotify',
     onProgress?: (done: number, total: number) => void
   ) => Promise<number>
   // Cross-platform likes sync through our own JSON file (shared/sync.ts): the
@@ -558,9 +611,9 @@ const triedCrossSourceFallback = new Set<string>()
  * others to SoundCloud. Once the user (or the smart probe) picks a source it's
  * persisted, so this only decides the very first run.
  */
-const initialSearchSource = (): 'soundcloud' | 'yandex' => {
+const initialSearchSource = (): SearchSource => {
   const saved = localStorage.getItem('lp.searchSource')
-  if (saved === 'yandex' || saved === 'soundcloud') return saved
+  if (saved === 'yandex' || saved === 'soundcloud' || saved === 'youtube' || saved === 'spotify') return saved
   const langs = [navigator.language, ...(navigator.languages || [])].filter(Boolean)
   const isRu = langs.some((l) => l.toLowerCase().startsWith('ru'))
   return isRu ? 'yandex' : 'soundcloud'
@@ -775,8 +828,12 @@ export const usePlayer = create<PlayerState>((set, get) => {
         /* action unsupported by this Chromium build — ignore */
       }
     }
-    on('play', () => get().togglePlay())
-    on('pause', () => get().togglePlay())
+    on('play', () => {
+      if (!get().isPlaying) get().togglePlay()
+    })
+    on('pause', () => {
+      if (get().isPlaying) get().togglePlay()
+    })
     on('previoustrack', () => get().prev())
     on('nexttrack', () => get().next())
     on('seekto', (d) => {
@@ -787,6 +844,24 @@ export const usePlayer = create<PlayerState>((set, get) => {
     })
     on('seekforward', (d) => {
       get().seek(Math.min(get().durationSec, get().positionSec + (d.seekOffset ?? 10)))
+    })
+    window.api?.onSmtcAction?.((action, arg) => {
+      const s = get()
+      if (action === 'play') {
+        if (!s.isPlaying) s.togglePlay()
+      } else if (action === 'pause') {
+        if (s.isPlaying) s.togglePlay()
+      } else if (action === 'previoustrack') {
+        s.prev()
+      } else if (action === 'nexttrack') {
+        s.next()
+      } else if (action === 'seekto' && typeof arg === 'number') {
+        s.seek(arg)
+      } else if (action === 'seekbackward') {
+        s.seek(Math.max(0, s.positionSec - (arg ?? 10)))
+      } else if (action === 'seekforward') {
+        s.seek(Math.min(s.durationSec, s.positionSec + (arg ?? 10)))
+      }
     })
   }
 
@@ -814,7 +889,11 @@ export const usePlayer = create<PlayerState>((set, get) => {
     // every time and the station starts repeating itself.
     const candidates = [...queue]
       .reverse()
-      .filter((t) => t.providerId === 'soundcloud' && t.id.startsWith('sc:'))
+      .filter(
+        (t) =>
+          (t.providerId === 'soundcloud' && t.id.startsWith('sc:')) ||
+          (t.providerId === 'youtube' && t.id.startsWith('yt:'))
+      )
       .slice(0, 5)
     const seed = candidates.length
       ? candidates[Math.floor(Math.random() * candidates.length)]
@@ -823,7 +902,10 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     set({ autopilotLoading: true })
     try {
-      const related = await window.api.scRelated(seed.id.slice(3))
+      const related =
+        seed.providerId === 'youtube'
+          ? await window.api.ytmRelated(seed.id.slice(3))
+          : await window.api.scRelated(seed.id.slice(3))
       const have = new Set(get().queue.map((t) => t.id))
       const seen = readSeen()
       let fresh = related.filter((t) => !have.has(t.id) && !seen.has(t.id))
@@ -885,14 +967,17 @@ export const usePlayer = create<PlayerState>((set, get) => {
    * is skipped (radio.ts owns that memory). The clicked track still plays first.
    */
   async function startScStation(track: Track): Promise<void> {
-    if (!track.id.startsWith('sc:')) return
+    const isYt = track.providerId === 'youtube' && track.id.startsWith('yt:')
+    const isSc = track.providerId === 'soundcloud' && track.id.startsWith('sc:')
+    if (!isSc && !isYt) return
     try {
-      const related = await window.api.scRelated(track.id.slice(3))
+      const related = isYt
+        ? await window.api.ytmRelated(track.id.slice(3))
+        : await window.api.scRelated(track.id.slice(3))
       const seen = readSeen()
       let pool = related.filter((t) => t.id !== track.id && !seen.has(t.id))
-      // Widen from a neighbour, so the second run explores a different corner.
       const branch = pool.length ? pool[Math.floor(Math.random() * pool.length)] : null
-      if (branch?.id.startsWith('sc:')) {
+      if (branch && !isYt && branch.id.startsWith('sc:')) {
         try {
           const more = await window.api.scRelated(branch.id.slice(3))
           const have = new Set([track.id, ...pool.map((t) => t.id)])
@@ -1001,6 +1086,38 @@ export const usePlayer = create<PlayerState>((set, get) => {
     }
   }
 
+  function isTrackUnplayable(t: Track | undefined): boolean {
+    return Boolean(t?.unavailable && !t.altSource && !offlineUrls.has(t.id))
+  }
+
+  function resolvePlayableTrack(track: Track): Track {
+    const cachedUrl = offlineUrls.get(track.id)
+    if (
+      cachedUrl &&
+      (track.providerId === 'soundcloud' ||
+        track.providerId === 'yandex' ||
+        track.providerId === 'youtube' ||
+        track.providerId === 'spotify')
+    ) {
+      return { ...track, providerId: 'local', uri: cachedUrl }
+    }
+    if (track.altSource) {
+      const altCached = offlineUrls.get(track.altSource.id)
+      if (altCached && track.altSource.providerId !== 'local') {
+        return { ...track.altSource, providerId: 'local', uri: altCached }
+      }
+      return track.altSource
+    }
+    return track
+  }
+
+  function findPlayableIndex(queue: Track[], startIdx: number, dir: 1 | -1): number {
+    for (let i = startIdx; i >= 0 && i < queue.length; i += dir) {
+      if (!isTrackUnplayable(queue[i])) return i
+    }
+    return -1
+  }
+
   /** Per-track loudness makeup gain (dB), honoring the normalization setting. */
   function normDbFor(track: Track): number {
     const { normalizeVolume, normalizeTargetLufs } = get()
@@ -1105,17 +1222,27 @@ export const usePlayer = create<PlayerState>((set, get) => {
         updatePresence()
         updateMediaSession()
       },
-      onError: (message) => {
+      onError: (message, unavailable) => {
         // A failure on the incoming (inactive) handle aborts the crossfade.
         if (!active()) {
           if (incoming) cancelCrossfade()
+          return
+        }
+        const failing = get().queue[get().currentIndex]
+        if (unavailable && failing) {
+          const flagged: Track = { ...failing, unavailable: true }
+          void get().setTrackAltSource(flagged, flagged.altSource ?? null)
+          if (get().queue.length > 1) {
+            get().next()
+            return
+          }
+          set({ altSourcePickerTrack: flagged, isPlaying: false })
           return
         }
         // Smart availability at PLAY time: SoundCloud's media CDN can be blocked
         // even when search works, so a track resolves but won't stream. In auto
         // mode, transparently re-resolve the SAME track on the other source and
         // play that instead of just surfacing an error.
-        const failing = get().queue[get().currentIndex]
         if (get().autoSource && failing && !triedCrossSourceFallback.has(failing.id)) {
           triedCrossSourceFallback.add(failing.id)
           void get().playFromOtherSource(failing, get().currentIndex)
@@ -1172,12 +1299,17 @@ export const usePlayer = create<PlayerState>((set, get) => {
     if (!Number.isFinite(durationSec) || durationSec <= 0) return
     let nextIndex = currentIndex + 1
     if (shuffle && queue.length > 1) {
-      do {
-        nextIndex = Math.floor(Math.random() * queue.length)
-      } while (nextIndex === currentIndex && queue.length > 1)
-    } else if (nextIndex >= queue.length) {
-      if (repeat === 'all') nextIndex = 0
-      else return // queue end → wave/autopilot handles it
+      const candidates = queue
+        .map((t, idx) => ({ t, idx }))
+        .filter((x) => x.idx !== currentIndex && !isTrackUnplayable(x.t))
+      if (candidates.length === 0) return
+      nextIndex = candidates[Math.floor(Math.random() * candidates.length)].idx
+    } else {
+      nextIndex = findPlayableIndex(queue, currentIndex + 1, 1)
+      if (nextIndex < 0) {
+        if (repeat === 'all') nextIndex = findPlayableIndex(queue, 0, 1)
+        if (nextIndex < 0) return // queue end → wave/autopilot handles it
+      }
     }
     const remaining = durationSec - sec
     if (remaining > crossfadeSec || remaining <= 0.2) return
@@ -1241,12 +1373,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
   function startCrossfade(nextIndex: number, dur: number): void {
     const { queue, volume } = get()
     const track = queue[nextIndex]
-    if (!track) return
-    const cachedUrl = offlineUrls.get(track.id)
-    const playTrack: Track =
-      cachedUrl && (track.providerId === 'soundcloud' || track.providerId === 'yandex')
-        ? { ...track, providerId: 'local', uri: cachedUrl }
-        : track
+    if (!track || isTrackUnplayable(track)) return
+    const playTrack = resolvePlayableTrack(track)
     const provider = getProvider(playTrack.providerId)
     if (!provider) return
 
@@ -1311,6 +1439,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     })
     updateMediaSession()
     updatePresence()
+    if (track) preloadTrackContext(track, get().geniusFallback)
     persistQueue()
     void maybePrefetchWave()
   }
@@ -1328,19 +1457,27 @@ export const usePlayer = create<PlayerState>((set, get) => {
       updateMediaSession()
       return
     }
-    const track = queue[index]
-    // If this SoundCloud/Yandex track is cached offline, play the local file
-    // instead — swap to the local provider + media:// uri so no network is touched.
-    // We keep `track` as the original (for history/presence) and use `playTrack`
-    // only for the actual playback handle.
-    const cachedUrl = offlineUrls.get(track.id)
-    const playTrack: Track =
-      cachedUrl && (track.providerId === 'soundcloud' || track.providerId === 'yandex')
-        ? { ...track, providerId: 'local', uri: cachedUrl }
-        : track
+    const rawTrack = queue[index]
+    if (isTrackUnplayable(rawTrack)) {
+      const nextPlayable = findPlayableIndex(queue, index + 1, 1)
+      if (nextPlayable >= 0) {
+        loadIndex(nextPlayable, autoplay, fadeInSec)
+        return
+      }
+      handle?.destroy()
+      handle = null
+      set({ currentIndex: -1, isPlaying: false, positionSec: 0, durationSec: 0 })
+      updatePresence()
+      updateMediaSession()
+      return
+    }
+    const track = rawTrack
+    // Play from offline cache or linked alternative source when present while keeping
+    // the original `track` identity for history/likes/presence.
+    const playTrack = resolvePlayableTrack(track)
     const provider = getProvider(playTrack.providerId)
     if (!provider) {
-      set({ error: `No provider registered for "${track.providerId}"` })
+      set({ error: `No provider registered for "${playTrack.providerId}"` })
       return
     }
 
@@ -1374,6 +1511,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       recordRecent(track)
       reportWaveStarted(track)
     }
+    preloadTrackContext(track, get().geniusFallback)
     persistQueue()
     // Keep a few tracks queued ahead so next/prev never hit an empty queue.
     void maybePrefetchWave()
@@ -1402,6 +1540,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
       window.api?.scSetLike?.(track.id, liked).catch(() => {})
     } else if (track.providerId === 'yandex' && get().ymAuth) {
       window.api?.ymSetLike?.(track.id, liked).catch(() => {})
+    } else if (track.providerId === 'spotify' && get().spAuth) {
+      window.api?.spSetLike?.(track.id, liked).catch(() => {})
     }
   }
 
@@ -1467,19 +1607,73 @@ export const usePlayer = create<PlayerState>((set, get) => {
     offlineIds: [],
     offlineTracks: [],
     downloading: [],
+    altSourcePickerTrack: null,
+
+    openAltSourcePicker(track) {
+      set({ altSourcePickerTrack: track })
+    },
+
+    async setTrackAltSource(track, altSource) {
+      const updated: Track = { ...track }
+      if (altSource) updated.altSource = altSource
+      else delete updated.altSource
+
+      const patchList = <T extends Track>(list: T[]): T[] =>
+        list.map((t) =>
+          t.id === updated.id
+            ? { ...t, unavailable: updated.unavailable, altSource: updated.altSource }
+            : t
+        )
+
+      try {
+        const res = await window.api?.updateTrackMeta?.(updated)
+        if (res) {
+          set((s) => ({
+            likes: res.likes,
+            playlists: res.playlists,
+            queue: patchList(s.queue),
+            recentlyPlayed: patchList(s.recentlyPlayed),
+            searchResults: patchList(s.searchResults),
+            artistTracks: patchList(s.artistTracks),
+            albumTracks: patchList(s.albumTracks),
+            altSourcePickerTrack: null
+          }))
+          syncLikedIds()
+          return
+        }
+      } catch {
+        /* fallback to in-memory update */
+      }
+      set((s) => ({
+        likes: patchList(s.likes),
+        playlists: s.playlists.map((p) => ({ ...p, tracks: patchList(p.tracks) })),
+        queue: patchList(s.queue),
+        recentlyPlayed: patchList(s.recentlyPlayed),
+        searchResults: patchList(s.searchResults),
+        artistTracks: patchList(s.artistTracks),
+        albumTracks: patchList(s.albumTracks),
+        altSourcePickerTrack: null
+      }))
+      syncLikedIds()
+    },
 
     recentlyPlayed: initialRecent,
     listenedSec: readNum('lp.listenedSec', 0),
 
     playlists: [],
+    libraryFocus: null,
 
     searchSource: initialSearchSource(),
-    // Assume both reachable until the startup probe says otherwise (optimistic).
+    // Assume reachable until the startup probe says otherwise (optimistic).
     scReachable: true,
     ymReachable: true,
+    ytmReachable: true,
+    spReachable: true,
     availabilityChecked: false,
     // Auto (smart) source is the default; user can pin a source in Settings.
     autoSource: localStorage.getItem('lp.autoSource') !== '0',
+    spotifyStreamSource:
+      (localStorage.getItem('lp.spStreamSource') as SpotifyStreamSource | null) || 'spotify',
     searchQuery: '',
     searchResults: [],
     searchArtists: [],
@@ -1518,6 +1712,11 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     ymAuth: null,
     ymConnecting: false,
+
+    ytmAuth: null,
+    ytmConnecting: false,
+    spAuth: null,
+    spConnecting: false,
 
     profileName: localStorage.getItem('lp.profileName') || '',
     profileAvatar: localStorage.getItem('lp.profileAvatar'),
@@ -1636,6 +1835,20 @@ export const usePlayer = create<PlayerState>((set, get) => {
     mirrorLikes: localStorage.getItem('lp.mirrorLikes') === '1',
     launchAtStartup: false,
     hwAccel: true,
+    windowScaleMode: (() => {
+      const saved = localStorage.getItem('lp.windowScaleMode')
+      if (
+        saved === 'auto' ||
+        saved === '100' ||
+        saved === '90' ||
+        saved === '85' ||
+        saved === '80' ||
+        saved === '75'
+      ) {
+        return saved
+      }
+      return localStorage.getItem('lp.autoWindowScale') === '0' ? '100' : 'auto'
+    })(),
 
     queue: [],
     currentIndex: -1,
@@ -1658,7 +1871,12 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     setSource(source) {
       pushNav({ kind: 'source', source })
-      set({ source })
+      set(source === 'library' ? { source, libraryFocus: null } : { source })
+    },
+
+    openLibrary(focus = null) {
+      pushNav({ kind: 'source', source: 'library' })
+      set({ source: 'library', libraryFocus: focus ?? null })
     },
 
     goBack() {
@@ -1696,10 +1914,20 @@ export const usePlayer = create<PlayerState>((set, get) => {
       set({ playlists })
     },
 
-    async createPlaylist(name) {
-      const playlists = await window.api.createPlaylist(name)
+    async createPlaylist(name, originProvider) {
+      const playlists = await window.api.createPlaylist(name, originProvider)
       set({ playlists })
       return playlists[playlists.length - 1]
+    },
+
+    async saveServicePlaylist(name, tracks, originProvider) {
+      const created = await get().createPlaylist(name, originProvider)
+      if (tracks.length > 0 && created) {
+        const playlists = await window.api.addTracksToPlaylist(created.id, tracks)
+        set({ playlists })
+        return playlists.find((p) => p.id === created.id) ?? created
+      }
+      return created
     },
 
     async renamePlaylist(id, name) {
@@ -1756,9 +1984,19 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
 
     async exportLikesToServices(provider, onProgress) {
-      const authed = provider === 'soundcloud' ? get().scAuth : get().ymAuth
+      const authed =
+        provider === 'soundcloud'
+          ? get().scAuth
+          : provider === 'spotify'
+            ? get().spAuth
+            : get().ymAuth
       if (!authed) return 0
-      const setLike = provider === 'soundcloud' ? window.api?.scSetLike : window.api?.ymSetLike
+      const setLike =
+        provider === 'soundcloud'
+          ? window.api?.scSetLike
+          : provider === 'spotify'
+            ? window.api?.spSetLike
+            : window.api?.ymSetLike
       if (!setLike) return 0
       const delay = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
       const isSc = provider === 'soundcloud'
@@ -1882,7 +2120,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
           downloading: s.downloading.filter((id) => id !== track.id),
           offlineIds: ok ? [...s.offlineIds, track.id] : s.offlineIds,
           offlineTracks: ok ? [stored as Track, ...s.offlineTracks] : s.offlineTracks,
-          error: ok ? s.error : 'Download failed (HLS-only or network error)'
+          error: ok ? s.error : 'Download failed (network error)'
         }))
       } catch {
         set((s) => ({ downloading: s.downloading.filter((id) => id !== track.id) }))
@@ -1933,23 +2171,36 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (auto) void get().probeAvailability()
     },
 
-    async probeAvailability() {
-      // Probe both backends in parallel. Auth implies reachability (we already
-      // talked to it), so authed sources are trusted without a network hit.
-      const [sc, ym] = await Promise.all([
-        get().scAuth ? Promise.resolve(true) : window.api.scReachable().catch(() => false),
-        get().ymAuth ? Promise.resolve(true) : window.api.ymReachable().catch(() => false)
-      ])
-      set({ scReachable: sc, ymReachable: ym, availabilityChecked: true })
+    setSpotifyStreamSource(mode) {
+      set({ spotifyStreamSource: mode })
+      setSpotifyStreamMode(mode)
+      try {
+        localStorage.setItem('lp.spStreamSource', mode)
+      } catch {
+        /* ignore */
+      }
+    },
 
-      // In auto mode, land the effective source on something that actually works.
-      // Preference order: keep the current pick if it's reachable, else switch to
-      // whichever backend is up (Yandex wins ties — works without VPN in RU).
+    async probeAvailability() {
+      const [sc, ym, ytm, sp] = await Promise.all([
+        get().scAuth ? Promise.resolve(true) : window.api.scReachable().catch(() => false),
+        get().ymAuth ? Promise.resolve(true) : window.api.ymReachable().catch(() => false),
+        window.api.ytmReachable().catch(() => false),
+        window.api.spReachable?.().catch(() => false) ?? Promise.resolve(false)
+      ])
+      set({
+        scReachable: sc,
+        ymReachable: ym,
+        ytmReachable: ytm,
+        spReachable: sp,
+        availabilityChecked: true
+      })
+
       if (get().autoSource) {
         const cur = get().searchSource
-        const curOk = cur === 'soundcloud' ? sc : ym
+        const curOk = cur === 'soundcloud' ? sc : cur === 'yandex' ? ym : cur === 'youtube' ? ytm : sp
         if (!curOk) {
-          const next: 'soundcloud' | 'yandex' = ym ? 'yandex' : sc ? 'soundcloud' : cur
+          const next: SearchSource = ym ? 'yandex' : ytm ? 'youtube' : sc ? 'soundcloud' : cur
           if (next !== cur) {
             set({ searchSource: next })
             try {
@@ -1963,44 +2214,51 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
 
     async playFromOtherSource(track, queueIndex) {
-      // The track failed to play on its own backend (typically SC media CDN
-      // blocked). Find the same song on the OTHER source and swap it into the
-      // queue slot so playback continues seamlessly.
       const from = track.providerId
-      const to: 'soundcloud' | 'yandex' = from === 'yandex' ? 'soundcloud' : 'yandex'
-      // Mark that source as unreachable-for-media so future searches prefer the
-      // working one (SC search may still return, but its streams don't play).
-      if (from === 'soundcloud') set({ scReachable: false, searchSource: 'yandex' })
-      else if (from === 'yandex') set({ ymReachable: false, searchSource: 'soundcloud' })
-      try {
-        localStorage.setItem('lp.searchSource', to)
-      } catch {
-        /* ignore */
-      }
+      const fallbacks: SearchSource[] = (['yandex', 'youtube', 'soundcloud'] as SearchSource[]).filter(
+        (s) => s !== from
+      )
+      if (from === 'soundcloud') set({ scReachable: false })
+      else if (from === 'yandex') set({ ymReachable: false })
+      else if (from === 'youtube') set({ ytmReachable: false })
 
       const artist = track.artists?.[0]?.name || track.artist || ''
       const q = `${artist} ${track.title}`.trim()
-      try {
-        const results = to === 'yandex' ? await window.api.ymSearch(q) : await window.api.scSearch(q)
-        if (!results.length) {
-          set({ error: `Track unavailable on ${from === 'soundcloud' ? 'SoundCloud' : 'Yandex'}` })
+      const titleLc = track.title.toLowerCase()
+
+      for (const to of fallbacks) {
+        try {
+          const results =
+            to === 'yandex'
+              ? await window.api.ymSearch(q)
+              : to === 'youtube'
+                ? await window.api.ytmSearch(q)
+                : await window.api.scSearch(q)
+          if (!results.length) continue
+          const match =
+            results.find((r) => r.title.toLowerCase().includes(titleLc)) ||
+            results.find((r) => titleLc.includes(r.title.toLowerCase())) ||
+            results[0]
+          set({ searchSource: to })
+          try {
+            localStorage.setItem('lp.searchSource', to)
+          } catch {
+            /* ignore */
+          }
+          const queue = [...get().queue]
+          if (queueIndex >= 0 && queueIndex < queue.length) {
+            queue[queueIndex] = match
+            set({ queue })
+            get().jumpTo(queueIndex)
+          }
           return
+        } catch {
+          /* try next fallback */
         }
-        const titleLc = track.title.toLowerCase()
-        const match =
-          results.find((r) => r.title.toLowerCase().includes(titleLc)) ||
-          results.find((r) => titleLc.includes(r.title.toLowerCase())) ||
-          results[0]
-        // Swap the failed track for the working one in the queue, keep position.
-        const queue = [...get().queue]
-        if (queueIndex >= 0 && queueIndex < queue.length) {
-          queue[queueIndex] = match
-          set({ queue })
-          get().jumpTo(queueIndex)
-        }
-      } catch {
-        set({ error: `Track unavailable on ${from === 'soundcloud' ? 'SoundCloud' : 'Yandex'}` })
       }
+      const fromLabel =
+        from === 'soundcloud' ? 'SoundCloud' : from === 'yandex' ? 'Yandex' : 'YouTube Music'
+      set({ error: `Track unavailable on ${fromLabel}` })
     },
 
     async runSearch(query) {
@@ -2011,11 +2269,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
         return
       }
 
-      // Fetch tracks + facets from one source. The primary tracks() call is NOT
-      // swallowed (throws bubble up so the fallback can catch), while the facet
-      // calls (artists/albums) stay best-effort.
       const fetchFrom = async (
-        src: 'soundcloud' | 'yandex'
+        src: SearchSource
       ): Promise<{ results: Track[]; artists: Artist[]; albums: Album[] }> => {
         if (src === 'yandex') {
           const [results, artists, albums, playlists] = await Promise.all([
@@ -2023,6 +2278,24 @@ export const usePlayer = create<PlayerState>((set, get) => {
             window.api.ymSearchArtists(q).catch(() => []),
             window.api.ymSearchAlbums(q).catch(() => []),
             window.api.ymSearchPlaylists(q).catch(() => [])
+          ])
+          return { results, artists, albums: [...albums, ...playlists] }
+        }
+        if (src === 'youtube') {
+          const [results, artists, albums, playlists] = await Promise.all([
+            window.api.ytmSearch(q),
+            window.api.ytmSearchArtists(q).catch(() => []),
+            window.api.ytmSearchAlbums(q).catch(() => []),
+            window.api.ytmSearchPlaylists(q).catch(() => [])
+          ])
+          return { results, artists, albums: [...albums, ...playlists] }
+        }
+        if (src === 'spotify') {
+          const [results, artists, albums, playlists] = await Promise.all([
+            window.api.spSearch(q),
+            window.api.spSearchArtists(q).catch(() => []),
+            window.api.spSearchAlbums(q).catch(() => []),
+            window.api.spSearchPlaylists(q).catch(() => [])
           ])
           return { results, artists, albums: [...albums, ...playlists] }
         }
@@ -2036,10 +2309,19 @@ export const usePlayer = create<PlayerState>((set, get) => {
       }
 
       const primary = get().searchSource
-      const other: 'soundcloud' | 'yandex' = primary === 'yandex' ? 'soundcloud' : 'yandex'
+      const others: SearchSource[] = (['yandex', 'youtube', 'soundcloud'] as SearchSource[]).filter(
+        (s) => s !== primary
+      )
       set({ searchLoading: true, error: null })
 
-      const label = (s: string): string => (s === 'yandex' ? 'Yandex' : 'SoundCloud')
+      const label = (s: string): string =>
+        s === 'yandex'
+          ? 'Yandex'
+          : s === 'youtube'
+            ? 'YouTube Music'
+            : s === 'spotify'
+              ? 'Spotify'
+              : 'SoundCloud'
 
       try {
         const out = await fetchFrom(primary)
@@ -2050,29 +2332,29 @@ export const usePlayer = create<PlayerState>((set, get) => {
           searchLoading: false
         })
       } catch (e) {
-        // Primary source failed (typically unreachable / RKN-blocked). In auto
-        // mode, silently try the other source and switch the effective source to
-        // it so subsequent searches / playback use the working backend.
         if (get().autoSource) {
-          try {
-            const out = await fetchFrom(other)
-            set({
-              searchResults: out.results,
-              searchArtists: out.artists,
-              searchAlbums: out.albums,
-              searchLoading: false,
-              searchSource: other,
-              scReachable: other === 'soundcloud' ? true : false,
-              ymReachable: other === 'yandex' ? true : false
-            })
+          for (const other of others) {
             try {
-              localStorage.setItem('lp.searchSource', other)
+              const out = await fetchFrom(other)
+              set({
+                searchResults: out.results,
+                searchArtists: out.artists,
+                searchAlbums: out.albums,
+                searchLoading: false,
+                searchSource: other,
+                scReachable: other === 'soundcloud' ? true : get().scReachable,
+                ymReachable: other === 'yandex' ? true : get().ymReachable,
+                ytmReachable: other === 'youtube' ? true : get().ytmReachable
+              })
+              try {
+                localStorage.setItem('lp.searchSource', other)
+              } catch {
+                /* ignore */
+              }
+              return
             } catch {
-              /* ignore */
+              /* try next fallback */
             }
-            return
-          } catch {
-            /* both failed → surface the original error below */
           }
         }
         set({
@@ -2108,86 +2390,109 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     async openArtist(artist) {
       pushNav({ kind: 'artist', artist })
+      const stillHere = (): boolean => get().selectedArtist?.id === artist.id
+
+      if (artist.provider === 'local') {
+        const { tracks, likes, playlists } = get()
+        const pool = new Map<string, Track>()
+        const target = artist.name.trim().toLowerCase()
+        for (const t of [...tracks, ...likes, ...playlists.flatMap((p) => p.tracks)]) {
+          if (getTrackArtists(t).some((a) => a.name.toLowerCase() === target)) pool.set(t.id, t)
+        }
+        set({
+          source: 'artist',
+          selectedArtist: artist,
+          artistTracks: [...pool.values()],
+          artistSimilar: [],
+          artistAlbums: [],
+          artistLoading: false,
+          error: null
+        })
+        return
+      }
+
+      const cached = getCachedArtistById(artist.provider, artist.id)
+      if (cached) {
+        set({
+          source: 'artist',
+          selectedArtist: cached.artist,
+          artistTracks: cached.tracks,
+          artistSimilar: cached.similar,
+          artistAlbums: cached.albums,
+          artistLoading: false,
+          error: null
+        })
+        return
+      }
+
       set({
         source: 'artist',
         selectedArtist: artist,
         artistTracks: [],
         artistSimilar: [],
         artistAlbums: [],
+        artistLoading: true,
         error: null
       })
-      // Only apply async results if the user is still on this artist.
-      const stillHere = (): boolean => get().selectedArtist?.id === artist.id
-      if (artist.provider === 'soundcloud') {
-        set({ artistLoading: true })
-        try {
-          // Fetch full profile (avatar/followers) in parallel when we only have a bare id.
-          const needProfile = !artist.avatar || artist.followers == null
-          const [tracks, profile, albums] = await Promise.all([
-            window.api.scUserTracks(artist.id),
-            needProfile ? window.api.scUser(artist.id).catch(() => null) : Promise.resolve(null),
-            window.api.scUserAlbums(artist.id).catch(() => [])
-          ])
-          set((s) => ({
-            artistTracks: tracks,
-            artistLoading: false,
-            artistAlbums: s.selectedArtist?.id === artist.id ? albums : s.artistAlbums,
-            selectedArtist: profile && s.selectedArtist?.id === artist.id ? profile : s.selectedArtist
-          }))
-          // SoundCloud has no related-artists API — derive from the top track's
-          // related tracks (their uploaders, with avatars, current artist excluded).
-          const seed = tracks.find((t) => t.id.startsWith('sc:'))
-          if (seed) {
-            window.api
-              .scRelatedArtists(seed.id.slice(3))
-              .then((rel) => {
-                const similar = rel.filter((a) => a.id !== artist.id).slice(0, 12)
-                if (stillHere()) set({ artistSimilar: similar })
-              })
-              .catch(() => {})
-          }
-        } catch (e) {
+
+      try {
+        const page = await fetchAndCacheArtist(artist)
+        if (!stillHere()) return
+        if (page) {
+          set({
+            selectedArtist: page.artist,
+            artistTracks: page.tracks,
+            artistAlbums: page.albums,
+            artistSimilar: page.similar,
+            artistLoading: false
+          })
+        } else {
+          set({ artistLoading: false })
+        }
+      } catch (e) {
+        if (stillHere()) {
           set({
             artistLoading: false,
-            error: `SoundCloud: ${e instanceof Error ? e.message : String(e)}`
+            error: `${artist.provider}: ${e instanceof Error ? e.message : String(e)}`
           })
         }
+      }
+    },
+
+    async openArtistByName(name, provider) {
+      const clean = name.trim()
+      if (!clean) return
+      if (provider === 'local') {
+        await get().openArtist({ id: clean, name: clean, provider: 'local' })
         return
       }
-      if (artist.provider === 'yandex') {
-        set({ artistLoading: true })
-        try {
-          // Also refetch when we lack the monthly-listeners stat (search results
-          // carry an avatar but no stats, so an avatar alone isn't enough).
-          const needProfile = !artist.avatar || artist.monthlyListeners == null
-          const [tracks, profile, similar, albums] = await Promise.all([
-            window.api.ymArtistTracks(artist.id),
-            needProfile ? window.api.ymArtist(artist.id).catch(() => null) : Promise.resolve(null),
-            window.api.ymSimilarArtists(artist.id).catch(() => []),
-            window.api.ymArtistAlbums(artist.id).catch(() => [])
-          ])
-          set((s) => ({
-            artistTracks: tracks,
-            artistLoading: false,
-            artistSimilar: s.selectedArtist?.id === artist.id ? similar : s.artistSimilar,
-            artistAlbums: s.selectedArtist?.id === artist.id ? albums : s.artistAlbums,
-            selectedArtist: profile && s.selectedArtist?.id === artist.id ? profile : s.selectedArtist
-          }))
-        } catch (e) {
-          set({
-            artistLoading: false,
-            error: `Yandex: ${e instanceof Error ? e.message : String(e)}`
-          })
-        }
+      const cached = getCachedArtistByName(provider, clean)
+      if (cached) {
+        await get().openArtist(cached.artist)
         return
       }
-      // local: gather matching tracks across library, likes and playlists
-      const { tracks, likes, playlists } = get()
-      const pool = new Map<string, Track>()
-      for (const t of [...tracks, ...likes, ...playlists.flatMap((p) => p.tracks)]) {
-        if ((t.artist || '').toLowerCase() === artist.name.toLowerCase()) pool.set(t.id, t)
+      pushNav({ kind: 'artist', artist: { id: clean, name: clean, provider } })
+      set({
+        source: 'artist',
+        selectedArtist: { id: clean, name: clean, provider },
+        artistTracks: [],
+        artistSimilar: [],
+        artistAlbums: [],
+        artistLoading: true,
+        error: null
+      })
+      const page = await resolveAndCacheArtistByName(clean, provider)
+      if (page) {
+        set({
+          selectedArtist: page.artist,
+          artistTracks: page.tracks,
+          artistAlbums: page.albums,
+          artistSimilar: page.similar,
+          artistLoading: false
+        })
+      } else {
+        await get().openArtist({ id: clean, name: clean, provider: 'local' })
       }
-      set({ artistTracks: [...pool.values()], artistLoading: false })
     },
 
     async openAlbum(album) {
@@ -2199,17 +2504,27 @@ export const usePlayer = create<PlayerState>((set, get) => {
             ? album.kind === 'playlist'
               ? await window.api.ymPlaylistTracks(album.id)
               : await window.api.ymAlbumTracks(album.id)
-            : album.provider === 'soundcloud'
-              ? // SoundCloud albums and sets are both /playlists/{id}
-                await window.api.scAlbumTracks(album.id)
-              : []
+            : album.provider === 'youtube'
+              ? await window.api.ytmAlbumTracks(album.id)
+              : album.provider === 'spotify'
+                ? await window.api.spAlbumTracks(album.id, album.kind)
+                : album.provider === 'soundcloud'
+                  ? // SoundCloud albums and sets are both /playlists/{id}
+                    await window.api.scAlbumTracks(album.id)
+                  : []
         if (get().selectedAlbum?.id === album.id) set({ albumTracks: tracks, albumLoading: false })
       } catch (e) {
+        const provName =
+          album.provider === 'yandex'
+            ? 'Yandex'
+            : album.provider === 'youtube'
+              ? 'YouTube Music'
+              : album.provider === 'spotify'
+                ? 'Spotify'
+                : 'SoundCloud'
         set({
           albumLoading: false,
-          error: `${album.provider === 'yandex' ? 'Yandex' : 'SoundCloud'}: ${
-            e instanceof Error ? e.message : String(e)
-          }`
+          error: `${provName}: ${e instanceof Error ? e.message : String(e)}`
         })
       }
     },
@@ -2244,6 +2559,76 @@ export const usePlayer = create<PlayerState>((set, get) => {
         if (track.artist) {
           try {
             const artists = await window.api.ymSearchArtists(track.artist)
+            const match =
+              artists.find((a) => a.name.toLowerCase() === track.artist!.toLowerCase()) ||
+              artists[0]
+            if (match) {
+              await get().openArtist(match)
+              return
+            }
+          } catch {
+            /* fall through to local */
+          }
+        }
+      }
+      if (track.providerId === 'youtube') {
+        if (track.artistId) {
+          await get().openArtist({
+            id: track.artistId,
+            name: track.artist || 'Artist',
+            provider: 'youtube'
+          })
+          return
+        }
+        if (track.id.startsWith('yt:')) {
+          try {
+            const artist = await window.api.ytmTrackArtist?.(track.id.slice(3))
+            if (artist) {
+              await get().openArtist(artist)
+              return
+            }
+          } catch {
+            /* fall through to name search */
+          }
+        }
+        if (track.artist) {
+          try {
+            const artists = await window.api.ytmSearchArtists(track.artist)
+            const match =
+              artists.find((a) => a.name.toLowerCase() === track.artist!.toLowerCase()) ||
+              artists[0]
+            if (match) {
+              await get().openArtist(match)
+              return
+            }
+          } catch {
+            /* fall through to local */
+          }
+        }
+      }
+      if (track.providerId === 'spotify') {
+        if (track.artistId) {
+          await get().openArtist({
+            id: track.artistId,
+            name: track.artist || 'Artist',
+            provider: 'spotify'
+          })
+          return
+        }
+        if (track.id.startsWith('sp:')) {
+          try {
+            const artist = await window.api.spTrackArtist?.(track.id.slice(3))
+            if (artist) {
+              await get().openArtist(artist)
+              return
+            }
+          } catch {
+            /* fall through to name search */
+          }
+        }
+        if (track.artist) {
+          try {
+            const artists = await window.api.spSearchArtists(track.artist)
             const match =
               artists.find((a) => a.name.toLowerCase() === track.artist!.toLowerCase()) ||
               artists[0]
@@ -2365,24 +2750,35 @@ export const usePlayer = create<PlayerState>((set, get) => {
       }
 
       try {
-        // Seed candidates — one per artist so mixes stay distinct.
-        type Cand = { numId: string; track: Track }
+        // Seed candidates — one per artist so mixes stay distinct (up to 10 mixes).
+        type Cand = { bareId: string; track: Track }
         const cands: Cand[] = []
         const artistSeen = new Set<string>()
         const pushCand = (track: Track): void => {
-          if (track.providerId !== 'soundcloud' || !track.id.startsWith('sc:')) return
-          const key = (track.artist || track.id).toLowerCase()
-          if (artistSeen.has(key)) return
-          artistSeen.add(key)
-          cands.push({ numId: track.id.slice(3), track })
+          if (track.providerId === 'soundcloud' && track.id.startsWith('sc:')) {
+            const key = (track.artist || track.id).toLowerCase()
+            if (artistSeen.has(key)) return
+            artistSeen.add(key)
+            cands.push({ bareId: track.id.slice(3), track })
+          } else if (track.providerId === 'yandex' && track.id.startsWith('ym:')) {
+            const key = (track.artist || track.id).toLowerCase()
+            if (artistSeen.has(key)) return
+            artistSeen.add(key)
+            cands.push({ bareId: track.id.slice(3), track })
+          } else if (track.providerId === 'youtube' && track.id.startsWith('yt:')) {
+            const key = (track.artist || track.id).toLowerCase()
+            if (artistSeen.has(key)) return
+            artistSeen.add(key)
+            cands.push({ bareId: track.id.slice(3), track })
+          }
         }
 
-        // SoundCloud likes first, then recents — the strongest signal
+        // Likes first, then recents — gather enough distinct artists for up to 10 mixes.
         for (const t of likes) pushCand(t)
-        if (cands.length < 5) for (const t of recents) pushCand(t)
+        if (cands.length < 14) for (const t of recents) pushCand(t)
 
-        // 2) supplement from liked LOCAL artists, resolved to their real SC profile
-        if (cands.length < 5) {
+        // Supplement from liked/recent LOCAL artists resolved to SoundCloud/Yandex.
+        if (cands.length < 14) {
           const localArtists: string[] = []
           const seenLocal = new Set<string>()
           for (const t of [...likes, ...recents]) {
@@ -2394,15 +2790,19 @@ export const usePlayer = create<PlayerState>((set, get) => {
             }
           }
           for (const a of localArtists) {
-            if (cands.length >= 14) break
+            if (cands.length >= 16) break
             try {
               const users = await window.api.scSearchUsers(a)
               const u = users.find((x) => x.name.toLowerCase() === a.toLowerCase()) || users[0]
-              if (!u) continue
-              const tracks = await window.api.scUserTracks(u.id)
-              if (tracks[0]) pushCand(tracks[0]) // dedups by artist internally
+              if (u) {
+                const tracks = await window.api.scUserTracks(u.id)
+                if (tracks[0]) {
+                  pushCand(tracks[0])
+                  continue
+                }
+              }
             } catch {
-              /* skip this artist */
+              /* try next */
             }
           }
         }
@@ -2412,19 +2812,24 @@ export const usePlayer = create<PlayerState>((set, get) => {
           return
         }
 
-        // rotate seeds by day (or randomly when manually refreshed)
+        // Rotate seeds by day (or randomly when manually refreshed)
         const rot = force ? Math.floor(Math.random() * cands.length) : Math.floor(Date.now() / 86_400_000)
         const ordered = cands.map((_, i) => cands[(i + rot) % cands.length])
-        const chosen = ordered.slice(0, Math.min(12, cands.length))
+        const chosen = ordered.slice(0, Math.min(14, cands.length))
 
         const mixes: Mix[] = []
         let n = 1
         for (const c of chosen) {
+          if (mixes.length >= 10) break
           try {
-            const related = await window.api.scRelated(c.numId)
+            const related =
+              c.track.providerId === 'yandex'
+                ? (await window.api.ymTrackWave(c.bareId)).tracks
+                : c.track.providerId === 'youtube'
+                  ? await window.api.ytmRelated(c.bareId)
+                  : await window.api.scRelated(c.bareId)
             const tseen = new Set<string>()
             const tracks: Track[] = []
-            // related drives the mix; the seed itself goes first
             for (const t of [c.track, ...related]) {
               if (!tseen.has(t.id)) {
                 tseen.add(t.id)
@@ -2895,6 +3300,16 @@ export const usePlayer = create<PlayerState>((set, get) => {
       }
     },
 
+    setWindowScaleMode(mode) {
+      set({ windowScaleMode: mode })
+      try {
+        localStorage.setItem('lp.windowScaleMode', mode)
+      } catch {
+        /* ignore */
+      }
+      void window.api?.setAutoWindowScale?.(mode)
+    },
+
     async loadPrefs() {
       try {
         const v = await window.api.getLaunchAtStartup()
@@ -2908,9 +3323,11 @@ export const usePlayer = create<PlayerState>((set, get) => {
       } catch {
         /* ignore */
       }
+      void window.api?.setAutoWindowScale?.(get().windowScaleMode)
     },
 
     async clearLyricsCache() {
+      clearAllPreloadedLyricsCache()
       try {
         await window.api.clearLyricsCache()
       } catch {
@@ -2969,7 +3386,6 @@ export const usePlayer = create<PlayerState>((set, get) => {
               syncLikedIds()
             })
             .catch(() => {})
-          // clear today's cache so we rebuild from the real account
           try {
             localStorage.removeItem('lp.mixes.v2')
           } catch {
@@ -2979,6 +3395,33 @@ export const usePlayer = create<PlayerState>((set, get) => {
         }
       } catch {
         set({ scConnecting: false })
+      }
+    },
+
+    async connectSoundCloudWithToken(token) {
+      if (!window.api?.scLoginWithToken) return false
+      set({ scConnecting: true })
+      try {
+        const user = await window.api.scLoginWithToken(token)
+        set({ scAuth: user, scConnecting: false })
+        if (!user) return false
+        window.api
+          .scMyLikes()
+          .then((scLikes) => {
+            set({ scLikes })
+            syncLikedIds()
+          })
+          .catch(() => {})
+        try {
+          localStorage.removeItem('lp.mixes.v2')
+        } catch {
+          /* ignore */
+        }
+        await get().generateMixes(true)
+        return true
+      } catch {
+        set({ scConnecting: false })
+        return false
       }
     },
 
@@ -3027,6 +3470,98 @@ export const usePlayer = create<PlayerState>((set, get) => {
         /* ignore */
       }
       set({ ymAuth: null, myWave: null })
+    },
+
+    async loadYtmAuth() {
+      try {
+        if (await window.api.ytmIsAuthed?.()) {
+          const me = await window.api.ytmMe?.()
+          set({ ytmAuth: me ?? null })
+        }
+      } catch {
+        /* not signed in */
+      }
+    },
+
+    async connectYouTube() {
+      if (typeof window.api.ytmLogin !== 'function') return
+      set({ ytmConnecting: true })
+      try {
+        const user = await window.api.ytmLogin()
+        set({ ytmAuth: user, ytmConnecting: false })
+      } catch {
+        set({ ytmConnecting: false })
+      }
+    },
+
+    async disconnectYouTube() {
+      try {
+        await window.api.ytmLogout?.()
+      } catch {
+        /* ignore */
+      }
+      set({ ytmAuth: null })
+    },
+
+    async loadSpAuth() {
+      try {
+        if (await window.api.spIsAuthed?.()) {
+          const me = await window.api.spMe?.()
+          set({ spAuth: me ?? null })
+          if (me && get().likes.some((t) => t.providerId === 'spotify')) {
+            void window.api
+              .spMyLikes?.()
+              .then(async (fresh) => {
+                if (!fresh?.length) return
+                const updated = await window.api.refreshLikesAvailability?.(fresh)
+                if (updated) {
+                  set({ likes: updated })
+                  syncLikedIds()
+                }
+              })
+              .catch(() => {})
+          }
+        }
+      } catch {
+        /* not signed in */
+      }
+    },
+
+    async connectSpotify() {
+      if (typeof window.api.spLogin !== 'function') return
+      set({ spConnecting: true })
+      try {
+        const user = await window.api.spLogin()
+        set({ spAuth: user, spConnecting: false })
+      } catch {
+        set({ spConnecting: false })
+      }
+    },
+
+    async disconnectSpotify() {
+      try {
+        await window.api.spLogout?.()
+      } catch {
+        /* ignore */
+      }
+      set({ spAuth: null })
+    },
+
+    async importSpotifyLikes() {
+      if (!get().spAuth) return 0
+      const before = get().likes.length
+      try {
+        const tracks = await window.api.spMyLikes()
+        if (!tracks.length) return 0
+        await window.api.refreshLikesAvailability?.(tracks)
+        const likes = await window.api.addManyLikes(tracks)
+        set({ likes })
+        syncLikedIds()
+        return likes.length - before
+      } catch (e) {
+        set({ error: `Spotify: ${e instanceof Error ? e.message : String(e)}` })
+        return 0
+      }
     },
 
     async importYandexLikes() {
@@ -3218,7 +3753,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
         set({ queue: wave.tracks, waveActive: true, waveStationId: `track:${bare}`, source: 'wave' })
         loadIndex(0, true)
         persistQueue()
-      } else if (track.providerId === 'soundcloud') {
+      } else if (track.providerId === 'soundcloud' || track.providerId === 'youtube') {
         await startScStation(track)
       }
     },
@@ -3226,6 +3761,12 @@ export const usePlayer = create<PlayerState>((set, get) => {
     async startArtistRadio(track) {
       if (track.providerId === 'yandex') {
         await get().startArtistRadioById(track.artistId ?? '', 'yandex', track.artist ?? '')
+      } else if (track.providerId === 'youtube') {
+        if (track.artistId) {
+          await get().startArtistRadioById(track.artistId, 'youtube', track.artist ?? '')
+        } else {
+          await startScStation(track)
+        }
       } else if (track.providerId === 'soundcloud') {
         // SoundCloud has no artist-radio API — seed an autopilot station from the track.
         await startScStation(track)
@@ -3233,6 +3774,21 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
 
     async startArtistRadioById(artistId, provider, _name) {
+      if (provider === 'youtube' && artistId) {
+        try {
+          const tracks = await window.api.ytmArtistRadio(artistId)
+          if (!tracks.length) return
+          const queue = arrangeRadio(tracks.slice(1), tracks[0])
+          rememberSeen(queue.map((t) => t.id))
+          set({ queue, waveActive: false, waveStationId: null, radioActive: false, autopilot: true })
+          try {
+            localStorage.setItem('lp.autopilot', '1')
+          } catch {}
+          loadIndex(0, true)
+          persistQueue()
+        } catch {}
+        return
+      }
       if (provider !== 'yandex' || !artistId || !get().ymAuth) return
       const wave = await window.api.ymArtistWave(artistId)
       if (!wave.tracks.length) return
@@ -3366,14 +3922,24 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const { currentIndex, queue, repeat, shuffle, autopilot, waveActive, radioActive } = get()
       if (queue.length === 0) return
       if (shuffle) {
-        loadIndex(Math.floor(Math.random() * queue.length), true)
-        return
+        const pool = queue
+          .map((t, idx) => ({ t, idx }))
+          .filter((x) => !isTrackUnplayable(x.t) && (queue.length <= 1 || x.idx !== currentIndex))
+        if (pool.length > 0) {
+          loadIndex(pool[Math.floor(Math.random() * pool.length)].idx, true)
+          return
+        }
       }
-      const nextIndex = currentIndex + 1
-      if (nextIndex >= queue.length) {
+      const nextIndex = findPlayableIndex(queue, currentIndex + 1, 1)
+      if (nextIndex < 0) {
         if (repeat === 'all') {
-          loadIndex(0, true)
-        } else if (radioActive) {
+          const wrap = findPlayableIndex(queue, 0, 1)
+          if (wrap >= 0) {
+            loadIndex(wrap, true)
+            return
+          }
+        }
+        if (radioActive) {
           // Endless personal radio: build the next batch from the seeds and play on.
           set({ isPlaying: false })
           void topUpRadio(true).then((extended) => {
@@ -3402,18 +3968,25 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     prev() {
       cancelCrossfade()
-      const { currentIndex, positionSec } = get()
+      const { currentIndex, queue, positionSec } = get()
       // Standard behavior: restart current track if >3s in, else go back.
       if (positionSec > 3) {
         handle?.seek(0)
         return
       }
-      loadIndex(Math.max(0, currentIndex - 1), true)
+      const prevIdx = findPlayableIndex(queue, Math.max(0, currentIndex - 1), -1)
+      if (prevIdx >= 0) loadIndex(prevIdx, true)
     },
 
     jumpTo(index) {
       const { queue } = get()
-      if (index >= 0 && index < queue.length) loadIndex(index, true)
+      const tr = queue[index]
+      if (!tr) return
+      if (isTrackUnplayable(tr)) {
+        set({ altSourcePickerTrack: tr })
+        return
+      }
+      loadIndex(index, true)
     },
 
     clearUpcoming() {

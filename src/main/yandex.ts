@@ -99,8 +99,10 @@ interface YmTrack {
   durationMs?: number
   coverUri?: string
   available?: boolean
+  contentWarning?: string
+  explicit?: boolean
   artists?: YmArtistRef[]
-  albums?: { coverUri?: string }[]
+  albums?: { coverUri?: string; contentWarning?: string }[]
   // EBU R128 loudness, when Yandex provides it: `i` = integrated loudness (LUFS),
   // `tp` = true peak (dBTP). Drives volume normalization.
   r128?: { i?: number; tp?: number }
@@ -124,6 +126,10 @@ function toTrack(t: YmTrack): Track | null {
   const refs = (t.artists || []).filter((a) => a.name)
   const names = refs.map((a) => a.name) as string[]
   const firstArtistId = refs[0]?.id
+  const explicit =
+    t.contentWarning === 'explicit' ||
+    t.explicit === true ||
+    Boolean(t.albums?.some((a) => a?.contentWarning === 'explicit'))
   return {
     id: `ym:${t.id}`,
     providerId: 'yandex',
@@ -139,7 +145,8 @@ function toTrack(t: YmTrack): Track | null {
     artwork: cover(t.coverUri || t.albums?.[0]?.coverUri, '1000x1000'),
     // R128 loudness for volume normalization (tp is dBTP → linear peak).
     loudnessLufs: typeof t.r128?.i === 'number' ? t.r128.i : undefined,
-    peak: typeof t.r128?.tp === 'number' ? Math.pow(10, t.r128.tp / 20) : undefined
+    peak: typeof t.r128?.tp === 'number' ? Math.pow(10, t.r128.tp / 20) : undefined,
+    ...(explicit ? { explicit: true } : {})
   }
 }
 
@@ -744,7 +751,7 @@ function parseDetails(text: string): YmDownloadDetails {
  * non-preview mp3 variant (falling back to a preview when the user has no Plus),
  * then signs the CDN URL the way Yandex's apps do.
  */
-export async function resolveStream(trackId: string): Promise<string> {
+export async function resolveStream(trackId: string, fullOnly = false): Promise<string> {
   const infoRes = await fetch(
     `${API}/tracks/${encodeURIComponent(trackId)}/download-info`,
     { headers: apiHeaders() }
@@ -756,9 +763,12 @@ export async function resolveStream(trackId: string): Promise<string> {
 
   const byBitrate = (a: YmDownloadVariant, b: YmDownloadVariant): number =>
     (b.bitrateInKbps || 0) - (a.bitrateInKbps || 0)
-  // Prefer a full (non-preview) stream; fall back to a preview if that's all we get.
-  const chosen =
-    variants.filter((v) => !v.preview).sort(byBitrate)[0] || variants.sort(byBitrate)[0]
+  // Prefer a full (non-preview) stream; reject or fall back when only 30s preview exists.
+  const fullVariants = variants.filter((v) => !v.preview).sort(byBitrate)
+  if (fullOnly && fullVariants.length === 0) {
+    throw new Error('Yandex returned only 30s preview')
+  }
+  const chosen = fullVariants[0] || variants.sort(byBitrate)[0]
 
   const detailsRes = await fetch(`${chosen.downloadInfoUrl}&format=json`, {
     headers: apiHeaders()

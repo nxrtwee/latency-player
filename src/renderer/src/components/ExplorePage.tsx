@@ -6,11 +6,14 @@ import {
   SearchIcon,
   SoundCloudIcon,
   YandexIcon,
+  YouTubeMusicIcon,
+  SpotifyIcon,
   ClockIcon,
   PlayIcon,
   AutopilotIcon
 } from './Icons'
 import { TrackRow } from './TrackRow'
+import { handleCoverError } from '../cover'
 
 const GENRES = [
   'lofi',
@@ -67,13 +70,22 @@ export function ExplorePage(): JSX.Element {
   const setAutoSource = usePlayer((s) => s.setAutoSource)
   const scReachable = usePlayer((s) => s.scReachable)
   const ymReachable = usePlayer((s) => s.ymReachable)
+  const ytmReachable = usePlayer((s) => s.ytmReachable)
+  const spReachable = usePlayer((s) => s.spReachable)
   const runSearch = usePlayer((s) => s.runSearch)
   const openArtist = usePlayer((s) => s.openArtist)
   const openAlbum = usePlayer((s) => s.openAlbum)
   const playQueue = usePlayer((s) => s.playQueue)
   const t = useT()
   // Status strings ("Searching {p}…") name the active provider.
-  const providerName = searchSource === 'yandex' ? 'Yandex Music' : 'SoundCloud'
+  const providerName =
+    searchSource === 'yandex'
+      ? 'Yandex Music'
+      : searchSource === 'youtube'
+        ? 'YouTube Music'
+        : searchSource === 'spotify'
+          ? 'Spotify'
+          : 'SoundCloud'
 
   const [mode, setMode] = useState<Mode>('tracks')
 
@@ -84,7 +96,7 @@ export function ExplorePage(): JSX.Element {
     setInput(q)
     runSearch(q)
   }
-  function chooseSource(source: 'soundcloud' | 'yandex'): void {
+  function chooseSource(source: 'soundcloud' | 'yandex' | 'youtube' | 'spotify'): void {
     // Explicitly picking a source pins it → leave auto mode.
     if (autoSource) setAutoSource(false)
     if (source === searchSource) return
@@ -123,7 +135,13 @@ export function ExplorePage(): JSX.Element {
     try {
       const q = `${hit.artist} ${hit.title}`.trim()
       const results =
-        searchSource === 'yandex' ? await window.api.ymSearch(q) : await window.api.scSearch(q)
+        searchSource === 'yandex'
+          ? await window.api.ymSearch(q)
+          : searchSource === 'youtube'
+            ? await window.api.ytmSearch(q)
+            : searchSource === 'spotify'
+              ? await window.api.spSearch(q)
+              : await window.api.scSearch(q)
       if (!results.length) return null
       const titleLc = hit.title.toLowerCase()
       const target =
@@ -182,8 +200,16 @@ export function ExplorePage(): JSX.Element {
 
       <div className="ex-hero">
         <div className="ex-badge">
-          {searchSource === 'yandex' ? <YandexIcon size={16} /> : <SoundCloudIcon size={16} />}
-          <span>Powered by {searchSource === 'yandex' ? 'Yandex Music' : 'SoundCloud'}</span>
+          {searchSource === 'yandex' ? (
+            <YandexIcon size={16} />
+          ) : searchSource === 'youtube' ? (
+            <YouTubeMusicIcon size={16} />
+          ) : searchSource === 'spotify' ? (
+            <SpotifyIcon size={16} />
+          ) : (
+            <SoundCloudIcon size={16} />
+          )}
+          <span>Powered by {providerName}</span>
         </div>
         <h1 className="ex-title">{t('explore')}</h1>
         <p className="ex-sub">{mode === 'lyrics' ? t('lyricSearchHint') : t('exploreSub')}</p>
@@ -236,6 +262,28 @@ export function ExplorePage(): JSX.Element {
             <YandexIcon size={15} />
             {t('yandexMusic')}
             {!ymReachable && <span className="ex-source-dot" />}
+          </button>
+          <button
+            className={`ex-source-btn ${
+              !autoSource && searchSource === 'youtube' ? 'active' : ''
+            } ${!ytmReachable ? 'down' : ''}`}
+            onClick={() => chooseSource('youtube')}
+            title={ytmReachable ? 'YouTube Music' : t('sourceUnreachable')}
+          >
+            <YouTubeMusicIcon size={15} />
+            YouTube Music
+            {!ytmReachable && <span className="ex-source-dot" />}
+          </button>
+          <button
+            className={`ex-source-btn ${
+              !autoSource && searchSource === 'spotify' ? 'active' : ''
+            } ${!spReachable ? 'down' : ''}`}
+            onClick={() => chooseSource('spotify')}
+            title={spReachable ? 'Spotify' : t('sourceUnreachable')}
+          >
+            <SpotifyIcon size={15} />
+            Spotify
+            {!spReachable && <span className="ex-source-dot" />}
           </button>
         </div>
 
@@ -312,7 +360,22 @@ export function ExplorePage(): JSX.Element {
                     title={u.name}
                   >
                     <div className="profile-avatar">
-                      {u.avatar ? <img src={u.avatar} alt="" /> : <span>{u.name[0] ?? '?'}</span>}
+                      {u.avatar ? (
+                        <img
+                          key={u.avatar}
+                          src={u.avatar}
+                          alt=""
+                          onError={(e) =>
+                            handleCoverError(e, {
+                              kind: 'artist',
+                              name: u.name,
+                              provider: u.provider
+                            })
+                          }
+                        />
+                      ) : (
+                        <span>{u.name[0] ?? '?'}</span>
+                      )}
                     </div>
                     <span className="profile-name">{u.name}</span>
                     <span className="profile-sub">
@@ -336,7 +399,23 @@ export function ExplorePage(): JSX.Element {
                     title={al.title}
                   >
                     <div className="album-cover">
-                      {al.cover ? <img src={al.cover} alt="" /> : <span>♪</span>}
+                      {al.cover ? (
+                        <img
+                          key={al.cover}
+                          src={al.cover}
+                          alt=""
+                          onError={(e) =>
+                            handleCoverError(e, {
+                              kind: 'album',
+                              title: al.title,
+                              artist: al.artist,
+                              provider: al.provider
+                            })
+                          }
+                        />
+                      ) : (
+                        <span>♪</span>
+                      )}
                     </div>
                     <span className="album-title">{al.title}</span>
                     <span className="album-year">
@@ -392,7 +471,7 @@ export function ExplorePage(): JSX.Element {
                   title={`${r.track.title} — ${r.track.artist || ''}`}
                 >
                   <span className="lyric-thumb">
-                    {r.track.artwork ? <img src={r.track.artwork} alt="" /> : <span>☁</span>}
+                    {r.track.artwork ? <img key={r.track.artwork} src={r.track.artwork} alt="" onError={(e) => handleCoverError(e, r.track)} /> : <span>☁</span>}
                   </span>
                   <span className="lyric-meta">
                     <span className="lyric-title">{r.track.title}</span>

@@ -35,6 +35,8 @@ try {
   // which on a phone is both unseekable and a pointless GPU cost — pin it low so
   // the capsule gets the real slider.
   seed('lp.playerBarH', '64')
+  // On mobile there is no headless Widevine Chrome, so Spotify tracks default to cross-source Auto routing.
+  seed('lp.spStreamSource', 'auto')
 
   // --- migrations from the pre-rewrite mobile shell ---------------------------
   // Accent: the old mobile theme.ts wrote the 4 accent variables straight onto

@@ -64,10 +64,7 @@ function createNative(
     cb.onDuration(track.durationSec)
   }
 
-  // Set metadata for lock screen
-  const art = track.artwork || undefined
-  native.setMetadata({ title: track.title, artist: track.artist || 'SoundCloud', artwork: art, duration: track.durationSec })
-
+  // Lock-screen metadata/artwork/liked sync is owned solely by mediaSession.ts
   let wantPlay = false
 
   window.api

@@ -1,6 +1,7 @@
 import { usePlayer } from '@renderer/store'
 import { useT } from '@renderer/i18n'
-import { HomeIcon, CompassIcon, HeartIcon, ClockIcon } from '@renderer/components/Icons'
+import { HomeIcon, CompassIcon, HeartIcon } from '@renderer/components/Icons'
+import { SidebarLibraryIcon } from '@renderer/components/LibraryIcons'
 
 /** Profile glyph — Icons.tsx has none (the desktop shows the avatar instead). */
 function UserIcon(): JSX.Element {
@@ -35,8 +36,8 @@ export function BottomTabs(): JSX.Element {
   const tabs = [
     { id: 'home', label: t('home'), icon: <HomeIcon size={21} /> },
     { id: 'explore', label: t('search'), icon: <CompassIcon size={21} /> },
+    { id: 'library', label: t('library'), icon: <SidebarLibraryIcon size={21} /> },
     { id: 'likes', label: t('likesTab'), icon: <HeartIcon size={21} /> },
-    { id: 'recent', label: t('history'), icon: <ClockIcon size={21} /> },
     { id: 'profile', label: t('profile'), icon: <UserIcon /> }
   ] as const
 

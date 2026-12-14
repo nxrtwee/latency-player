@@ -3,10 +3,11 @@ import { usePlayer } from '../store'
 import { useT } from '../i18n'
 import { formatTime } from '../util'
 import { useVirtualRows } from '../useVirtualRows'
-import { useCover, coverOf } from '../cover'
+import { useCover, coverOf, handleCoverError } from '../cover'
 import { Waveform } from './Waveform'
 import { Slider } from './Slider'
 import { OverlayScrollbar } from './OverlayScrollbar'
+import { ArtistLinks } from './ArtistLinks'
 import { grabScroll } from '../grabScroll'
 import {
   PlayIcon,
@@ -58,8 +59,6 @@ export function RightPanel({
   const clearUpcoming = usePlayer((s) => s.clearUpcoming)
   const reorderQueue = usePlayer((s) => s.reorderQueue)
   const removeFromQueue = usePlayer((s) => s.removeFromQueue)
-  const openArtistFromTrack = usePlayer((s) => s.openArtistFromTrack)
-  const openArtist = usePlayer((s) => s.openArtist)
   const lyricsOpen = usePlayer((s) => s.lyricsOpen)
   const toggleLyrics = usePlayer((s) => s.toggleLyrics)
   const eqOpen = usePlayer((s) => s.eqOpen)
@@ -143,7 +142,7 @@ export function RightPanel({
           <>
             {/* keyed by track id so the entrance animation replays on track change */}
             <div className="np-art" key={track.id}>
-              {cover ? <img src={cover} alt="" /> : <span>♫</span>}
+              {cover ? <img key={cover} src={cover} alt="" onError={(e) => handleCoverError(e, track)} /> : <span>♫</span>}
               <button
                 className={`np-like ${liked ? 'liked' : ''}`}
                 title={liked ? 'Unlike' : 'Like'}
@@ -177,30 +176,15 @@ export function RightPanel({
               onClick={() => setSource('comments')}
               title={t('comments')}
             >
-              {track.title}
+              <span className="np-title-text">{track.title}</span>
+              {track.explicit && (
+                <span className="t-explicit-badge" title="Explicit">
+                  E
+                </span>
+              )}
             </div>
             <div className="np-artist" key={`${track.id}-artist`}>
-              {track.artists && track.artists.length > 0 ? (
-                track.artists.map((a, idx) => (
-                  <span key={`${a.id ?? a.name}-${idx}`}>
-                    {idx > 0 && <span className="artist-sep">, </span>}
-                    <button
-                      className="artist-link"
-                      onClick={() =>
-                        a.id
-                          ? openArtist({ id: a.id, name: a.name, provider: track.providerId })
-                          : openArtistFromTrack(track)
-                      }
-                    >
-                      {a.name}
-                    </button>
-                  </span>
-                ))
-              ) : (
-                <button className="artist-link" onClick={() => openArtistFromTrack(track)}>
-                  {track.artist || 'Unknown artist'}
-                </button>
-              )}
+              <ArtistLinks track={track} />
             </div>
 
             <Waveform
@@ -327,7 +311,11 @@ export function RightPanel({
             >
               <div className="q-thumb">
                 {coverOf(tr, customCovers) ? (
-                  <img src={coverOf(tr, customCovers)} alt="" />
+                  <img
+                    src={coverOf(tr, customCovers)}
+                    alt=""
+                    onError={(e) => handleCoverError(e, tr)}
+                  />
                 ) : (
                   <span>♫</span>
                 )}

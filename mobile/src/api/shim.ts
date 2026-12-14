@@ -10,13 +10,24 @@
 // Keeping the exact same shape as the desktop preload means the shared store and
 // providers run unchanged.
 
-import type { Album, Artist, LibraryState, Playlist, Track } from '@shared/types'
+import type {
+  Album,
+  Artist,
+  CoverFallbackRequest,
+  LibraryState,
+  Playlist,
+  SpotifyStreamSource,
+  Track
+} from '@shared/types'
 // Type-only (erased at build time — it must never pull `electron` into the phone
 // bundle): the desktop preload's own inferred surface, used for the contract
 // assertion at the bottom of this file.
 import type { Api } from '../../../src/preload'
 import * as sc from './soundcloud'
 import * as ym from './yandex'
+import * as ytm from './ytmusic'
+import * as sp from './spotify'
+import * as cross from './crossSource'
 import * as lyrics from './lyrics'
 import * as offline from './offline'
 import { offlineSrcForUri } from './offline'
@@ -113,6 +124,36 @@ function setLikes(tracks: Track[]): Track[] {
   })
   write(LIKES_KEY, next)
   return next
+}
+function refreshLikesAvailability(fresh: Track[]): Track[] {
+  if (!fresh.length) return getLikes()
+  const byId = new Map(fresh.map((t) => [t.id, t]))
+  const next = getLikes().map((t) => {
+    const f = byId.get(t.id)
+    if (!f) return t
+    return {
+      ...t,
+      unavailable: f.unavailable || undefined,
+      explicit: f.explicit ?? t.explicit,
+      artwork: f.artwork || t.artwork
+    }
+  })
+  write(LIKES_KEY, next)
+  return next
+}
+function updateTrackMeta(updated: Track): { likes: Track[]; playlists: Playlist[] } {
+  const patch = (t: Track): Track => {
+    if (t.id !== updated.id) return t
+    const next: Track = { ...t, unavailable: updated.unavailable }
+    if (updated.altSource) next.altSource = updated.altSource
+    else delete next.altSource
+    return next
+  }
+  const nextLikes = getLikes().map(patch)
+  write(LIKES_KEY, nextLikes)
+  const nextPls = getPlaylists().map((p) => ({ ...p, tracks: p.tracks.map(patch) }))
+  savePlaylists(nextPls)
+  return { likes: nextLikes, playlists: nextPls }
 }
 
 // --- playlists -----------------------------------------------------------------
@@ -246,6 +287,48 @@ const api = {
   ymArtistAlbums: (artistId: string): Promise<Album[]> => ym.getArtistAlbums(artistId),
   ymAlbumTracks: (albumId: string): Promise<Track[]> => ym.getAlbumTracks(albumId),
   ymPlaylistTracks: (playlistId: string): Promise<Track[]> => ym.getPlaylistTracks(playlistId),
+
+  // YouTube Music — InnerTube JSON API + range-bounded IOS/embed playback.
+  ytmSearch: (query: string): Promise<Track[]> => ytm.search(query),
+  ytmSearchArtists: (query: string): Promise<Artist[]> => ytm.searchArtists(query),
+  ytmSearchAlbums: (query: string): Promise<Album[]> => ytm.searchAlbums(query),
+  ytmSearchPlaylists: (query: string): Promise<Album[]> => ytm.searchPlaylists(query),
+  ytmArtist: (artistId: string): Promise<Artist | null> => ytm.getArtist(artistId),
+  ytmTrackArtist: (videoId: string): Promise<Artist | null> => ytm.getTrackArtist(videoId),
+  ytmArtistTracks: (artistId: string): Promise<Track[]> => ytm.getArtistTracks(artistId),
+  ytmSimilarArtists: (artistId: string): Promise<Artist[]> => ytm.getSimilarArtists(artistId),
+  ytmArtistAlbums: (artistId: string): Promise<Album[]> => ytm.getArtistAlbums(artistId),
+  ytmAlbumTracks: (albumId: string): Promise<Track[]> => ytm.getAlbumTracks(albumId),
+  ytmRelated: (videoId: string): Promise<Track[]> => ytm.relatedTracks(videoId),
+  ytmArtistRadio: (artistId: string): Promise<Track[]> => ytm.getArtistRadio(artistId),
+  ytmReachable: (): Promise<boolean> => ytm.reachable(),
+  ytmResolveStream: (videoId: string): Promise<{ url: string; loudnessLufs?: number }> =>
+    ytm.resolveStream(videoId),
+
+  // Spotify — pure HTTPS Pathfinder v2 catalog/likes + cross-source audio routing & Yandex cover fallback.
+  spSearch: (query: string): Promise<Track[]> => sp.search(query),
+  spSearchArtists: (query: string): Promise<Artist[]> => sp.searchArtists(query),
+  spSearchAlbums: (query: string): Promise<Album[]> => sp.searchAlbums(query),
+  spSearchPlaylists: (query: string): Promise<Album[]> => sp.searchPlaylists(query),
+  spArtist: (artistId: string): Promise<Artist | null> => sp.artist(artistId),
+  spTrackArtist: (trackId: string): Promise<Artist | null> => sp.trackArtist(trackId),
+  spArtistTracks: (artistId: string): Promise<Track[]> => sp.artistTracks(artistId),
+  spSimilarArtists: (artistId: string): Promise<Artist[]> => sp.similarArtists(artistId),
+  spArtistAlbums: (artistId: string): Promise<Album[]> => sp.artistAlbums(artistId),
+  spAlbumTracks: (albumId: string, kind?: 'album' | 'playlist'): Promise<Track[]> =>
+    sp.albumTracks(albumId, kind),
+  spReachable: (): Promise<boolean> => sp.reachable(),
+  spLogin: (): Promise<Artist | null> => sp.login(),
+  spLogout: (): Promise<void> => sp.logout(),
+  spMe: (): Promise<Artist | null> => sp.me(),
+  spIsAuthed: (): Promise<boolean> => sp.isAuthed(),
+  spMyLikes: (): Promise<Track[]> => sp.myLikes(),
+  spMyPlaylists: (): Promise<Album[]> => sp.myPlaylists(),
+  spSetLike: (trackId: string, liked: boolean): Promise<boolean> => sp.setLike(trackId, liked),
+  spResolveCrossSource: (track: Track, mode: SpotifyStreamSource): Promise<Track | null> =>
+    cross.resolveSpotifyCrossSourceStreamTrack(track, mode),
+  resolveCoverFallback: (req: CoverFallbackRequest): Promise<string | null> =>
+    cross.resolveCoverFallbackUrl(req),
   ymResolveStream: async (trackId: string): Promise<string> => {
     const cached = getFreshResolve(trackId)
     if (cached) return cached
@@ -323,10 +406,17 @@ const api = {
   toggleLike: async (track: Track): Promise<Track[]> => toggleLike(track),
   addManyLikes: async (tracks: Track[]): Promise<Track[]> => addManyLikes(tracks),
   setLikes: async (tracks: Track[]): Promise<Track[]> => setLikes(tracks),
+  refreshLikesAvailability: async (fresh: Track[]): Promise<Track[]> =>
+    refreshLikesAvailability(fresh),
+  updateTrackMeta: async (track: Track): Promise<{ likes: Track[]; playlists: Playlist[] }> =>
+    updateTrackMeta(track),
   removeProviderLikes: async (provider: string): Promise<Track[]> => removeProviderLikes(provider),
   getPlaylists: async (): Promise<Playlist[]> => getPlaylists(),
-  createPlaylist: async (name: string): Promise<Playlist[]> =>
-    savePlaylists([...getPlaylists(), { id: newId(), name, tracks: [] }]),
+  createPlaylist: async (name: string, originProvider?: Track['providerId']): Promise<Playlist[]> =>
+    savePlaylists([
+      ...getPlaylists(),
+      { id: newId(), name, tracks: [], ...(originProvider ? { originProvider } : {}) }
+    ]),
   renamePlaylist: async (id: string, name: string): Promise<Playlist[]> =>
     savePlaylists(getPlaylists().map((p) => (p.id === id ? { ...p, name } : p))),
   removePlaylist: async (id: string): Promise<Playlist[]> =>
@@ -457,6 +547,31 @@ type DesktopOnly =
   | 'relaunchApp' // …and the relaunch that block gates on
   | 'setGlobalHotkeys' // Hotkeys block (Settings) + App.tsx's global listener
   | 'onHotkeyTrigger'
+  | 'setAutoWindowScale' // Desktop proportional window scaling (Electron zoomFactor)
+  | 'scLoginWithToken'
+  | 'scOpenBrowserSignin'
+  | 'ytmLogin'
+  | 'ytmLogout'
+  | 'ytmMe'
+  | 'ytmIsAuthed'
+  | 'ytmWebPlayTrack'
+  | 'ytmWebPlay'
+  | 'ytmWebPause'
+  | 'ytmWebSeek'
+  | 'ytmWebSetVolume'
+  | 'ytmWebStop'
+  | 'ytmShowPlayerWindow'
+  | 'onYtmPlayerEvent'
+  | 'onSmtcAction'
+  | 'verifyGenius'
+  | 'applyLyricsUrl'
+  | 'spWebPlayTrack'
+  | 'spWebPlay'
+  | 'spWebPause'
+  | 'spWebSeek'
+  | 'spWebSetVolume'
+  | 'spWebStop'
+  | 'onSpPlayerEvent'
 
 const contract: Omit<Api, DesktopOnly> = api
 void contract

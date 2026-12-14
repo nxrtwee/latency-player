@@ -1,7 +1,7 @@
 import { promises as fs } from 'fs'
 import { join } from 'path'
 import { app } from 'electron'
-import type { Playlist, Track } from '../shared/types'
+import type { Playlist, ProviderId, Track } from '../shared/types'
 
 // User playlists, persisted as full Track objects (same rationale as likes:
 // SoundCloud entries remain playable, local entries survive folder removal).
@@ -32,8 +32,13 @@ function newId(): string {
   return `pl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
 }
 
-export async function create(name: string): Promise<Playlist[]> {
-  const playlist: Playlist = { id: newId(), name: name.trim() || 'New Playlist', tracks: [] }
+export async function create(name: string, originProvider?: ProviderId): Promise<Playlist[]> {
+  const playlist: Playlist = {
+    id: newId(),
+    name: name.trim() || 'New Playlist',
+    tracks: [],
+    ...(originProvider ? { originProvider } : {})
+  }
   playlists = [...playlists, playlist]
   await persist()
   return playlists
@@ -77,5 +82,27 @@ export async function removeTrack(id: string, trackId: string): Promise<Playlist
     p.id === id ? { ...p, tracks: p.tracks.filter((t) => t.id !== trackId) } : p
   )
   await persist()
+  return playlists
+}
+
+export async function updateTrack(track: Track): Promise<Playlist[]> {
+  let changed = false
+  playlists = playlists.map((p) => {
+    if (!p.tracks.some((t) => t.id === track.id)) return p
+    changed = true
+    return {
+      ...p,
+      tracks: p.tracks.map((t) => {
+        if (t.id !== track.id) return t
+        const next: Track = { ...t }
+        if (track.unavailable) next.unavailable = true
+        else delete next.unavailable
+        if (track.altSource) next.altSource = track.altSource
+        else delete next.altSource
+        return next
+      })
+    }
+  })
+  if (changed) await persist()
   return playlists
 }

@@ -4,17 +4,31 @@ import { formatTime } from '../util'
 import { PlayIcon, HeartIcon, HeartFilledIcon, DownloadIcon, CheckIcon } from './Icons'
 import { PlaylistMenu } from './PlaylistMenu'
 import { ProviderBadge } from './ProviderBadge'
-import { useCover } from '../cover'
+import { ArtistLinks } from './ArtistLinks'
+import { handleCoverError, useCover } from '../cover'
 import { COARSE_POINTER } from '../touch'
 import type { Track } from '@shared/types'
 
 function Thumb({ track }: { track: Track }): JSX.Element {
-  const glyph = track.providerId === 'soundcloud' ? '☁' : track.providerId === 'yandex' ? 'Я' : '♫'
+  const glyph =
+    track.providerId === 'soundcloud'
+      ? '☁'
+      : track.providerId === 'yandex'
+        ? 'Я'
+        : track.providerId === 'youtube'
+          ? '▶'
+          : '♫'
   const cover = useCover(track)
   return (
     <div className="thumb-wrap">
       {cover ? (
-        <img className="thumb" src={cover} alt="" loading="lazy" />
+        <img
+          key={cover}
+          className="thumb"
+          src={cover}
+          alt=""
+          onError={(e) => handleCoverError(e, track)}
+        />
       ) : (
         <div className="thumb placeholder">{glyph}</div>
       )}
@@ -44,25 +58,47 @@ function TrackRowImpl({ track, index, onPlay, plays }: TrackRowProps): JSX.Eleme
   )
   const liked = usePlayer((s) => s.likedIds.has(track.id))
   const toggleLike = usePlayer((s) => s.toggleLike)
-  const openArtistFromTrack = usePlayer((s) => s.openArtistFromTrack)
-  const openArtist = usePlayer((s) => s.openArtist)
   const cached = usePlayer((s) => s.offlineIds.includes(track.id))
   const downloading = usePlayer((s) => s.downloading.includes(track.id))
   const downloadTrack = usePlayer((s) => s.downloadTrack)
   const removeOffline = usePlayer((s) => s.removeOffline)
+  const openAltSourcePicker = usePlayer((s) => s.openAltSourcePicker)
   const playing = track.id === currentTrackId
-  const canOpenArtist = track.artistId || track.artist
-  // SoundCloud and Yandex tracks can be cached offline (both resolve to an MP3).
-  const canCache = track.providerId === 'soundcloud' || track.providerId === 'yandex'
+  const unplayable = Boolean(track.unavailable && !track.altSource && !cached)
+  const hasAltSource = Boolean(track.altSource)
+  const altProviderLabel =
+    track.altSource?.providerId === 'soundcloud'
+      ? 'SoundCloud'
+      : track.altSource?.providerId === 'youtube'
+        ? 'YouTube'
+        : track.altSource?.providerId === 'yandex'
+          ? 'Yandex'
+          : track.altSource?.providerId === 'local'
+            ? 'Local'
+            : track.altSource?.providerId
+  const canCache =
+    !unplayable &&
+    (track.providerId === 'soundcloud' ||
+      track.providerId === 'yandex' ||
+      track.providerId === 'youtube' ||
+      track.providerId === 'spotify')
+
+  const triggerPlayOrConfigure = (): void => {
+    if (unplayable) {
+      openAltSourcePicker(track)
+      return
+    }
+    onPlay(index)
+  }
 
   return (
     <div
-      className={`trow ${playing ? 'active' : ''} ${plays != null ? 'with-plays' : ''}`}
-      onDoubleClick={() => onPlay(index)}
+      className={`trow ${playing ? 'active' : ''} ${unplayable ? 'unavailable' : ''} ${hasAltSource ? 'relinked' : ''} ${plays != null ? 'with-plays' : ''}`}
+      onDoubleClick={triggerPlayOrConfigure}
       // Touch has no double click and no hover, so the hover-revealed .t-play
       // button is unreachable — the row itself becomes the play target. Inert on
       // desktop: COARSE_POINTER is false for a mouse (see ../touch.ts).
-      onClick={COARSE_POINTER ? () => onPlay(index) : undefined}
+      onClick={COARSE_POINTER ? triggerPlayOrConfigure : undefined}
     >
       <div className="c-index">
         {playing ? (
@@ -74,7 +110,11 @@ function TrackRowImpl({ track, index, onPlay, plays }: TrackRowProps): JSX.Eleme
         ) : (
           <>
             <span className="t-num">{index + 1}</span>
-            <button className="t-play" title="Play" onClick={() => onPlay(index)}>
+            <button
+              className="t-play"
+              title={unplayable ? 'Выбрать источник' : 'Play'}
+              onClick={triggerPlayOrConfigure}
+            >
               <PlayIcon size={14} />
             </button>
           </>
@@ -83,38 +123,39 @@ function TrackRowImpl({ track, index, onPlay, plays }: TrackRowProps): JSX.Eleme
       <div className="c-title">
         <Thumb track={track} />
         <span className="t-title">{track.title}</span>
-      </div>
-      <span className="c-artist">
-        {track.artists && track.artists.length > 0 ? (
-          // Multiple credited artists — each name opens its own page.
-          track.artists.map((a, idx) => (
-            <span key={`${a.id ?? a.name}-${idx}`}>
-              {idx > 0 && <span className="artist-sep">, </span>}
-              <button
-                className="artist-link"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  if (a.id) openArtist({ id: a.id, name: a.name, provider: track.providerId })
-                  else openArtistFromTrack(track)
-                }}
-              >
-                {a.name}
-              </button>
-            </span>
-          ))
-        ) : canOpenArtist ? (
+        {track.explicit && (
+          <span className="t-explicit-badge" title="Explicit">
+            E
+          </span>
+        )}
+        {unplayable && (
           <button
-            className="artist-link"
+            className="t-unavail-badge"
+            title="Трек недоступен — нажмите, чтобы найти замену"
             onClick={(e) => {
               e.stopPropagation()
-              openArtistFromTrack(track)
+              openAltSourcePicker(track)
             }}
           >
-            {track.artist || 'Unknown artist'}
+            Недоступен
           </button>
-        ) : (
-          track.artist || 'Unknown artist'
         )}
+        {hasAltSource && track.altSource && (
+          <button
+            className="t-alt-badge"
+            title={`Заменён источником: ${altProviderLabel} (нажмите для настройки)`}
+            onClick={(e) => {
+              e.stopPropagation()
+              openAltSourcePicker(track)
+            }}
+          >
+            <ProviderBadge provider={track.altSource.providerId} size={10} />
+            <span>{altProviderLabel}</span>
+          </button>
+        )}
+      </div>
+      <span className="c-artist">
+        <ArtistLinks track={track} stopPropagation />
       </span>
       <button
         className={`c-like row-like ${liked ? 'liked' : ''}`}

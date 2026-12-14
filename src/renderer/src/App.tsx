@@ -23,8 +23,10 @@ import { ArtistPage } from './components/ArtistPage'
 import { AlbumPage } from './components/AlbumPage'
 import { MixPage } from './components/MixPage'
 import { WavePage } from './components/WavePage'
+import { LibraryPage } from './components/LibraryPage'
 import { LyricsView } from './components/LyricsView'
 import { Settings } from './components/Settings'
+import { UnavailableTrackModal } from './components/UnavailableTrackModal'
 import { CustomScroll } from './components/CustomScroll'
 import { BgFraming } from './components/BgFraming'
 import { ProfilePage } from './components/ProfilePage'
@@ -66,6 +68,8 @@ export function App(): JSX.Element {
   const generateMixes = usePlayer((s) => s.generateMixes)
   const loadScAuth = usePlayer((s) => s.loadScAuth)
   const loadYmAuth = usePlayer((s) => s.loadYmAuth)
+  const loadYtmAuth = usePlayer((s) => s.loadYtmAuth)
+  const loadSpAuth = usePlayer((s) => s.loadSpAuth)
   const probeAvailability = usePlayer((s) => s.probeAvailability)
   const loadMyWave = usePlayer((s) => s.loadMyWave)
   const error = usePlayer((s) => s.error)
@@ -78,6 +82,7 @@ export function App(): JSX.Element {
   const lyricsOpen = usePlayer((s) => s.lyricsOpen)
   const rightOpen = usePlayer((s) => s.rightOpen)
   const settingsOpen = usePlayer((s) => s.settingsOpen)
+  const altSourcePickerTrack = usePlayer((s) => s.altSourcePickerTrack)
   const eqOpen = usePlayer((s) => s.eqOpen)
   const radioSetupOpen = usePlayer((s) => s.radioSetupOpen)
   const theme = usePlayer((s) => s.theme)
@@ -158,6 +163,8 @@ export function App(): JSX.Element {
       if (resumeSession) restoreQueue()
     })
     loadYmAuth().then(() => loadMyWave())
+    void loadYtmAuth()
+    void loadSpAuth()
     Promise.all([loadLikes(), loadScAuth()]).then(() => {
       generateMixes()
       // Probe source reachability AFTER auth loads so authed backends are
@@ -360,6 +367,8 @@ export function App(): JSX.Element {
         <AlbumPage />
       ) : source === 'mix' ? (
         <MixPage />
+      ) : source === 'library' ? (
+        <LibraryPage />
       ) : source === 'wave' ? (
         <WavePage />
       ) : source === 'info' ? (
@@ -378,6 +387,7 @@ export function App(): JSX.Element {
     <>
       {lyricsOpen && <LyricsView />}
       {settingsOpen && <Settings />}
+      {altSourcePickerTrack && <UnavailableTrackModal />}
       {framingOpen && <BgFraming />}
       {eqOpen && <Equalizer />}
       {radioSetupOpen && <RadioSetup />}

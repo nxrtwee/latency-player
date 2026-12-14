@@ -15,10 +15,16 @@ import { Waveform } from './Waveform'
 import { OverlayScrollbar } from './OverlayScrollbar'
 import { grabScroll } from '../grabScroll'
 import { extractPalette, type Palette } from '../palette'
-import { useCover } from '../cover'
+import { handleCoverError, useCover } from '../cover'
 import { COARSE_POINTER } from '../touch'
 import { SyncEditor } from './SyncEditor'
 import { FsQueue } from './FsQueue'
+import { ArtistLinks } from './ArtistLinks'
+import {
+  getCachedLyrics,
+  invalidateTrackLyricsCache,
+  setCachedLyricsResult
+} from '../preloadCache'
 import {
   PlayIcon,
   PauseIcon,
@@ -50,6 +56,8 @@ interface Lyrics {
 
 interface LyricsCandidate {
   id: number
+  source?: 'lrclib' | 'genius' | 'lyricsovh'
+  url?: string
   trackName: string
   artistName: string
   albumName?: string
@@ -189,8 +197,6 @@ export function LyricsView(): JSX.Element {
   const seek = usePlayer((s) => s.seek)
   const karaokeCrumble = usePlayer((s) => s.karaokeCrumble)
   const toggleLyrics = usePlayer((s) => s.toggleLyrics)
-  const openArtistFromTrack = usePlayer((s) => s.openArtistFromTrack)
-  const openArtist = usePlayer((s) => s.openArtist)
   const customBg = usePlayer((s) => s.customBg)
   const bgKind = usePlayer((s) => s.bgKind)
   const bgPosX = usePlayer((s) => s.bgPosX)
@@ -254,6 +260,11 @@ export function LyricsView(): JSX.Element {
   const [showPicker, setShowPicker] = useState(false)
   const [manualTitle, setManualTitle] = useState('')
   const [manualArtist, setManualArtist] = useState('')
+  const [directUrl, setDirectUrl] = useState('')
+  const [urlBusy, setUrlBusy] = useState(false)
+  const [urlErr, setUrlErr] = useState<string | null>(null)
+  const [urlCfBlocked, setUrlCfBlocked] = useState(false)
+  const [verifyingGenius, setVerifyingGenius] = useState(false)
   const [offset, setOffset] = useState(0)
   const [palette, setPalette] = useState<Palette | null>(null)
   const [editing, setEditing] = useState(false)
@@ -295,24 +306,9 @@ export function LyricsView(): JSX.Element {
     }
   }, [customBg, showFsBg, bgKind])
 
-  // Karaoke wants the whole window. If the app is running in a restored
-  // (windowed) state, maximize it on open — a normal window maximize, never OS
-  // fullscreen (F11). Guarded with `?.` so the mobile shim (no such method) is
-  // unaffected. Idempotent in main: a no-op when already maximized.
-  useEffect(() => {
-    window.api?.windowMaximize?.()
-  }, [])
-
   function requestClose(): void {
     setClosing(true)
     setTimeout(() => toggleLyrics(), 240)
-  }
-  // Opening an artist page from here has to close the player too: otherwise the
-  // navigation happens behind a full-screen overlay and only shows up once the user
-  // thinks to dismiss it by hand — which reads as "the click did nothing".
-  function goToArtist(nav: () => void): void {
-    nav()
-    requestClose()
   }
   const viewportRef = useRef<HTMLDivElement>(null)
   const activeRef = useRef<HTMLParagraphElement>(null)
@@ -427,10 +423,16 @@ export function LyricsView(): JSX.Element {
       setShowPicker(false)
       setManualTitle('')
       setManualArtist('')
+      setDirectUrl('')
+      setUrlErr(null)
+      setUrlCfBlocked(false)
       return
     }
     setManualTitle(cleanQueryTitle(track.title))
     setManualArtist(track.artist || '')
+    setDirectUrl('')
+    setUrlErr(null)
+    setUrlCfBlocked(false)
     let cancelled = false
     const force = forceRef.current
     forceRef.current = false
@@ -442,6 +444,24 @@ export function LyricsView(): JSX.Element {
 
     async function loadLyrics(): Promise<void> {
       if (!track) return
+
+      // 0. Check in-memory preloaded lyrics + candidates first for zero-latency open.
+      if (!force) {
+        const mem = getCachedLyrics(track.title, track.artist || '', track.durationSec)
+        if (mem) {
+          if (mem.candidates.length > 0) {
+            setCandidates(mem.candidates as LyricsCandidate[])
+            setIsFallback(mem.isFallbackTitleOnly)
+          }
+          if (mem.lyrics && (mem.lyrics.synced || mem.lyrics.plain || mem.lyrics.manual)) {
+            setLyrics(mem.lyrics as Lyrics)
+            setStatus('ok')
+            return
+          }
+        }
+      } else {
+        invalidateTrackLyricsCache(track.title, track.artist || '', track.durationSec)
+      }
 
       // 1. If not forcing reload, check if an authoritative synced or manual cache exists
       if (!force) {
@@ -456,6 +476,7 @@ export function LyricsView(): JSX.Element {
           if (cancelled) return
           if (cached && (cached.synced || cached.manual)) {
             setLyrics(cached as Lyrics)
+            setCachedLyricsResult(track.title, track.artist || '', track.durationSec, cached)
             setStatus('ok')
             return
           }
@@ -469,6 +490,7 @@ export function LyricsView(): JSX.Element {
           if (cancelled) return
           if (res && (res.synced || res.plain)) {
             setLyrics(res as Lyrics)
+            setCachedLyricsResult(track.title, track.artist || '', track.durationSec, res)
             setStatus('ok')
           } else {
             setStatus('none')
@@ -498,6 +520,7 @@ export function LyricsView(): JSX.Element {
             if (cancelled) return
             if (geniusRes && (geniusRes.synced || geniusRes.plain)) {
               setLyrics(geniusRes as Lyrics)
+              setCachedLyricsResult(track.title, track.artist || '', track.durationSec, geniusRes, [])
               setStatus('ok')
               return
             }
@@ -509,18 +532,29 @@ export function LyricsView(): JSX.Element {
         setCandidates(cands)
         setIsFallback(fallback)
 
-        // If not a fallback title-only search, and top candidate has strong confidence (score >= 0.75),
-        // apply it immediately so playback and karaoke are seamless without blocking the user!
-        if (!fallback && cands[0].score >= 0.75) {
+        // Pick auto-apply candidate: prefer LRCLIB over Genius unless Genius fallback is enabled.
+        const useGenius = usePlayer.getState().geniusFallback
+        const autoCand =
+          cands.find((c) => c.source !== 'genius' && c.score >= 0.72) ||
+          (useGenius ? cands.find((c) => c.score >= 0.72) : undefined)
+        if (!fallback && autoCand) {
           const applied = await window.api.applyLyricsCandidate(
             track.title,
             track.artist || '',
             track.durationSec,
-            cands[0]
+            autoCand
           )
           if (cancelled) return
           if (applied && (applied.synced || applied.plain)) {
             setLyrics(applied as Lyrics)
+            setCachedLyricsResult(
+              track.title,
+              track.artist || '',
+              track.durationSec,
+              applied,
+              cands,
+              fallback
+            )
             setStatus('ok')
             return
           }
@@ -569,6 +603,7 @@ export function LyricsView(): JSX.Element {
       )
       if (res && (res.synced || res.plain)) {
         setLyrics(res as Lyrics)
+        setCachedLyricsResult(track.title, track.artist || '', track.durationSec, res)
         setStatus('ok')
       } else {
         setStatus('none')
@@ -591,7 +626,7 @@ export function LyricsView(): JSX.Element {
           .trim() || track.title
       let cands: LyricsCandidate[] = []
       if (window.api?.searchLyricsCandidates) {
-        const res = await window.api.searchLyricsCandidates(cleanTitle, '', track.durationSec)
+        const res = await window.api.searchLyricsCandidates(cleanTitle, '', track.durationSec, true)
         cands = (res?.candidates || []) as LyricsCandidate[]
       }
       if (cands.length > 0) {
@@ -624,7 +659,12 @@ export function LyricsView(): JSX.Element {
       let cands: LyricsCandidate[] = []
       let fallback = false
       if (window.api?.searchLyricsCandidates) {
-        const res = await window.api.searchLyricsCandidates(qTitle, qArtist, track?.durationSec)
+        const res = await window.api.searchLyricsCandidates(
+          qTitle,
+          qArtist,
+          track?.durationSec,
+          !qArtist
+        )
         cands = (res?.candidates || []) as LyricsCandidate[]
         fallback = !qArtist || !!res?.isFallbackTitleOnly
       }
@@ -676,6 +716,64 @@ export function LyricsView(): JSX.Element {
     } catch {
       setShowPicker(true)
       setStatus('candidates')
+    }
+  }
+
+  async function submitDirectUrl(e?: React.FormEvent): Promise<void> {
+    if (e) e.preventDefault()
+    if (!track || !window.api?.applyLyricsUrl) return
+    const u = directUrl.trim()
+    if (!u || urlBusy) return
+    setUrlBusy(true)
+    setUrlErr(null)
+    setUrlCfBlocked(false)
+    try {
+      const res = await window.api.applyLyricsUrl(track.title, track.artist || '', track.durationSec, u)
+      if (res.ok) {
+        setLyrics(res.result as Lyrics)
+        setCachedLyricsResult(track.title, track.artist || '', track.durationSec, res.result)
+        setShowPicker(false)
+        setStatus('ok')
+        setDirectUrl('')
+      } else {
+        setUrlCfBlocked(res.reason === 'cloudflare_blocked')
+        setUrlErr(
+          res.reason === 'cloudflare_blocked'
+            ? tr('lyricsUrlCfBlocked')
+            : res.reason === 'invalid_url'
+              ? tr('lyricsUrlInvalid')
+              : tr('lyricsUrlFailed')
+        )
+      }
+    } catch {
+      setUrlErr(tr('lyricsUrlFailed'))
+    } finally {
+      setUrlBusy(false)
+    }
+  }
+
+  async function runVerifyGenius(): Promise<void> {
+    if (!track || !window.api?.verifyGenius || verifyingGenius) return
+    setVerifyingGenius(true)
+    try {
+      const u = directUrl.trim()
+      const ok = await window.api.verifyGenius(
+        /^https?:\/\/([^/]*\.)?genius\.com\//i.test(u) ? u : undefined
+      )
+      if (ok) {
+        setUrlCfBlocked(false)
+        setUrlErr(null)
+        if (/^https?:\/\/([^/]*\.)?genius\.com\//i.test(u)) {
+          await submitDirectUrl()
+        } else if (showPicker) {
+          await executeManualSearch()
+        } else {
+          forceRef.current = true
+          setReloadKey((k) => k + 1)
+        }
+      }
+    } finally {
+      setVerifyingGenius(false)
     }
   }
 
@@ -756,6 +854,7 @@ export function LyricsView(): JSX.Element {
   async function removeManual(): Promise<void> {
     if (!track) return
     await window.api.deleteManualSync(track.title, track.artist || '', track.durationSec)
+    invalidateTrackLyricsCache(track.title, track.artist || '', track.durationSec)
     setReloadKey((k) => k + 1)
   }
 
@@ -953,7 +1052,11 @@ export function LyricsView(): JSX.Element {
       <div className="fsplayer-inner">
         <div className="fsplayer-side">
           <div className="fsplayer-art">
-            {cover ? <img src={cover} alt="" /> : <span>♫</span>}
+            {cover ? (
+              <img key={cover} src={cover} alt="" onError={(e) => handleCoverError(e, track)} />
+            ) : (
+              <span>♫</span>
+            )}
             {COARSE_POINTER && track && (
               <button
                 className={`np-like ${liked ? 'liked' : ''}`}
@@ -984,35 +1087,17 @@ export function LyricsView(): JSX.Element {
               </div>
             )}
           </div>
-          <div className="fsplayer-title">{track?.title ?? tr('nothingPlaying')}</div>
+          <div className="fsplayer-title">
+            {track?.title ?? tr('nothingPlaying')}
+            {track?.explicit && (
+              <span className="t-explicit-badge lg" title="Explicit">
+                E
+              </span>
+            )}
+          </div>
           {track && (
             <div className="fsplayer-artist">
-              {track.artists && track.artists.length > 0 ? (
-                track.artists.map((a, idx) => (
-                  <span key={`${a.id ?? a.name}-${idx}`}>
-                    {idx > 0 && <span className="artist-sep">, </span>}
-                    <button
-                      className="artist-link"
-                      onClick={() =>
-                        goToArtist(() =>
-                          a.id
-                            ? openArtist({ id: a.id, name: a.name, provider: track.providerId })
-                            : openArtistFromTrack(track)
-                        )
-                      }
-                    >
-                      {a.name}
-                    </button>
-                  </span>
-                ))
-              ) : (
-                <button
-                  className="artist-link"
-                  onClick={() => goToArtist(() => openArtistFromTrack(track))}
-                >
-                  {track.artist || 'Unknown artist'}
-                </button>
-              )}
+              <ArtistLinks track={track} onAfterOpen={requestClose} />
             </div>
           )}
           {isManual && <span className="sync-badge side">{tr('manualSynced')}</span>}
@@ -1042,7 +1127,50 @@ export function LyricsView(): JSX.Element {
                   <SearchIcon size={15} />
                   {tr('lyricsManualSearch')}
                 </button>
+                {typeof window.api?.verifyGenius === 'function' && (
+                  <button
+                    type="button"
+                    className="sync-btn ghost lyrics-fallback-btn"
+                    disabled={verifyingGenius}
+                    onClick={() => void runVerifyGenius()}
+                  >
+                    {verifyingGenius ? tr('lyricsVerifyingGenius') : tr('lyricsVerifyGenius')}
+                  </button>
+                )}
               </div>
+              {typeof window.api?.applyLyricsUrl === 'function' && (
+                <form className="lyrics-url-form" onSubmit={(e) => void submitDirectUrl(e)}>
+                  <input
+                    type="text"
+                    className="lyrics-search-input"
+                    placeholder={tr('lyricsUrlPlaceholder')}
+                    value={directUrl}
+                    onChange={(e) => {
+                      setDirectUrl(e.target.value)
+                      setUrlErr(null)
+                      setUrlCfBlocked(false)
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    className="lyrics-search-submit"
+                    disabled={urlBusy || !directUrl.trim()}
+                  >
+                    {urlBusy ? '…' : tr('lyricsUrlLoad')}
+                  </button>
+                  {urlErr && <div className="lyrics-url-err">{urlErr}</div>}
+                  {urlCfBlocked && typeof window.api?.verifyGenius === 'function' && (
+                    <button
+                      type="button"
+                      className="sync-btn ghost"
+                      disabled={verifyingGenius}
+                      onClick={() => void runVerifyGenius()}
+                    >
+                      {verifyingGenius ? tr('lyricsVerifyingGenius') : tr('lyricsVerifyGenius')}
+                    </button>
+                  )}
+                </form>
+              )}
             </div>
           )}
           {(status === 'candidates' || showPicker) && (
@@ -1087,7 +1215,51 @@ export function LyricsView(): JSX.Element {
                   <SearchIcon size={15} />
                   {tr('lyricsSearchButton')}
                 </button>
+                {typeof window.api?.verifyGenius === 'function' && (
+                  <button
+                    type="button"
+                    className="sync-btn ghost"
+                    disabled={verifyingGenius}
+                    onClick={() => void runVerifyGenius()}
+                  >
+                    {verifyingGenius ? tr('lyricsVerifyingGenius') : tr('lyricsVerifyGenius')}
+                  </button>
+                )}
               </form>
+
+              {typeof window.api?.applyLyricsUrl === 'function' && (
+                <form className="lyrics-url-form in-picker" onSubmit={(e) => void submitDirectUrl(e)}>
+                  <input
+                    type="text"
+                    className="lyrics-search-input"
+                    placeholder={tr('lyricsUrlPlaceholder')}
+                    value={directUrl}
+                    onChange={(e) => {
+                      setDirectUrl(e.target.value)
+                      setUrlErr(null)
+                      setUrlCfBlocked(false)
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    className="lyrics-search-submit"
+                    disabled={urlBusy || !directUrl.trim()}
+                  >
+                    {urlBusy ? '…' : tr('lyricsUrlLoad')}
+                  </button>
+                  {urlErr && <div className="lyrics-url-err">{urlErr}</div>}
+                  {urlCfBlocked && typeof window.api?.verifyGenius === 'function' && (
+                    <button
+                      type="button"
+                      className="sync-btn ghost"
+                      disabled={verifyingGenius}
+                      onClick={() => void runVerifyGenius()}
+                    >
+                      {verifyingGenius ? tr('lyricsVerifyingGenius') : tr('lyricsVerifyGenius')}
+                    </button>
+                  )}
+                </form>
+              )}
 
               {candidates.length > 0 ? (
                 <div className="lyrics-cand-list" onMouseDown={grabScroll}>
@@ -1111,8 +1283,24 @@ export function LyricsView(): JSX.Element {
                         {cand.duration ? (
                           <span className="lyrics-cand-dur">{formatTime(cand.duration)}</span>
                         ) : null}
-                        <span className={`lyrics-cand-badge ${cand.synced ? 'synced' : 'plain'}`}>
-                          {cand.synced ? tr('lyricsSyncedBadge') : tr('lyricsPlainBadge')}
+                        <span
+                          className={`lyrics-cand-badge ${
+                            cand.source === 'genius'
+                              ? 'genius'
+                              : cand.source === 'lyricsovh'
+                                ? 'plain'
+                                : cand.synced
+                                  ? 'synced'
+                                  : 'plain'
+                          }`}
+                        >
+                          {cand.source === 'genius'
+                            ? 'Genius'
+                            : cand.source === 'lyricsovh'
+                              ? 'Lyrics.ovh'
+                              : cand.synced
+                                ? tr('lyricsSyncedBadge')
+                                : tr('lyricsPlainBadge')}
                         </span>
                         <span className="lyrics-cand-score">{Math.round(cand.score * 100)}%</span>
                       </div>
@@ -1247,6 +1435,7 @@ export function LyricsView(): JSX.Element {
           seedText={seedText}
           onClose={() => setEditing(false)}
           onSaved={() => {
+            invalidateTrackLyricsCache(track.title, track.artist || '', track.durationSec)
             setEditing(false)
             setReloadKey((k) => k + 1)
           }}

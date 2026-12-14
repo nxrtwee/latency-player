@@ -1,6 +1,6 @@
 import { promises as fs } from 'fs'
 import { join } from 'path'
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, shell } from 'electron'
 import type { Album, Artist, Track } from '../shared/types'
 
 // SoundCloud has no open API registration anymore, so we discover the public
@@ -8,7 +8,8 @@ import type { Album, Artist, Track } from '../shared/types'
 // main process to sidestep renderer CORS. Only `progressive` transcodings are
 // surfaced — they're plain MP3 streams a normal <audio> element can play.
 
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+const UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const API = 'https://api-v2.soundcloud.com'
 const idFile = (): string => join(app.getPath('userData'), 'soundcloud.json')
 
@@ -153,6 +154,7 @@ interface ScTrack {
   duration: number
   artwork_url: string | null
   playback_count?: number
+  publisher_metadata?: { explicit?: boolean }
   user?: { id?: number; username?: string; avatar_url?: string | null }
   media?: { transcodings?: ScTranscoding[] }
 }
@@ -166,9 +168,17 @@ interface ScUser {
 
 function toTrack(sc: ScTrack): Track | null {
   const transcodings = sc.media?.transcodings || []
-  // Prefer progressive (plain MP3 in <audio>); fall back to HLS (played via hls.js).
+  const mime = (t: ScTranscoding): string => (t.format?.mime_type || '').toLowerCase()
+  // Prefer progressive MP3, then HLS MP3 (not mpegurl!), then HLS AAC/MP4, then other HLS.
   const chosen =
     transcodings.find((t) => t.format?.protocol === 'progressive') ||
+    transcodings.find(
+      (t) =>
+        t.format?.protocol === 'hls' &&
+        (mime(t) === 'audio/mpeg' || mime(t).startsWith('audio/mpeg;'))
+    ) ||
+    transcodings.find((t) => t.format?.protocol === 'hls' && mime(t).includes('mp4')) ||
+    transcodings.find((t) => t.format?.protocol === 'hls' && !mime(t).includes('mpegurl')) ||
     transcodings.find((t) => t.format?.protocol === 'hls')
   if (!chosen) return null
   return {
@@ -181,7 +191,8 @@ function toTrack(sc: ScTrack): Track | null {
     durationSec: sc.duration ? sc.duration / 1000 : undefined,
     // -large is 100px; -t500x500 is crisp for the big now-playing art (downscales fine for thumbs).
     artwork: sc.artwork_url ? sc.artwork_url.replace('-large', '-t500x500') : undefined,
-    playCount: sc.playback_count
+    playCount: sc.playback_count,
+    ...(sc.publisher_metadata?.explicit ? { explicit: true } : {})
   }
 }
 
@@ -496,6 +507,41 @@ export function logout(): void {
   void saveCache()
 }
 
+function sanitizeOauthToken(raw: string): string | null {
+  let s = (raw || '').trim()
+  s = s.replace(/^OAuth\s+/i, '').trim()
+  if (s.startsWith('%22') && s.endsWith('%22') && s.length >= 6) {
+    try {
+      s = decodeURIComponent(s)
+    } catch {}
+  }
+  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+    s = s.slice(1, -1)
+  }
+  s = s.trim()
+  return s.length >= 10 ? s : null
+}
+
+/** Validate and save a manually provided SoundCloud OAuth token (from browser). */
+export async function loginWithToken(rawToken: string): Promise<Artist | null> {
+  const tok = sanitizeOauthToken(rawToken)
+  if (!tok) return null
+  const prev = oauthToken
+  oauthToken = tok
+  const me = await getMe()
+  if (!me) {
+    oauthToken = prev
+    return null
+  }
+  await saveCache()
+  return me
+}
+
+/** Open SoundCloud's sign-in page in the user's default system browser. */
+export function openBrowserSignin(): void {
+  void shell.openExternal('https://soundcloud.com/signin')
+}
+
 /** Open SoundCloud's real sign-in page and capture the session OAuth token. */
 export async function login(): Promise<Artist | null> {
   try {
@@ -505,41 +551,143 @@ export async function login(): Promise<Artist | null> {
   }
   return new Promise((resolve) => {
     const authWin = new BrowserWindow({
-      width: 480,
-      height: 700,
+      width: 500,
+      height: 740,
       title: 'Sign in to SoundCloud',
       autoHideMenuBar: true,
       webPreferences: { partition: 'persist:scauth', nodeIntegration: false, contextIsolation: true }
     })
+    authWin.webContents.setUserAgent(UA)
+
     let done = false
+    let checking = false
+    const triedTokens = new Set<string>()
+    let timer: ReturnType<typeof setInterval> | null = null
+
     const finish = (artist: Artist | null): void => {
       if (done) return
       done = true
+      if (timer) {
+        clearInterval(timer)
+        timer = null
+      }
       void saveCache()
       resolve(artist)
       if (!authWin.isDestroyed()) authWin.close()
     }
+
+    const tryCandidate = async (raw: string | null | undefined): Promise<void> => {
+      if (done || checking || !raw) return
+      const tok = sanitizeOauthToken(raw)
+      if (!tok || triedTokens.has(tok)) return
+      triedTokens.add(tok)
+      checking = true
+      try {
+        const prev = oauthToken
+        oauthToken = tok
+        const u = await getMe()
+        if (u) {
+          finish(u)
+        } else {
+          oauthToken = prev
+        }
+      } catch {
+        /* ignore invalid candidate */
+      } finally {
+        checking = false
+      }
+    }
+
+    const inspectSession = async (): Promise<void> => {
+      if (done || authWin.isDestroyed()) return
+      try {
+        const cookies = await authWin.webContents.session.cookies.get({ domain: 'soundcloud.com' })
+        for (const c of cookies) {
+          const name = c.name.toLowerCase()
+          if ((name === 'oauth_token' || name === '_sc_auth_token') && c.value) {
+            await tryCandidate(c.value)
+            if (done) return
+          }
+        }
+      } catch {}
+      try {
+        const tok = (await authWin.webContents.executeJavaScript(`
+          (function () {
+            try {
+              var m = document.cookie.match(/(?:^|;\\s*)oauth_token=([^;]+)/);
+              if (m && m[1]) return decodeURIComponent(m[1]);
+              for (var i = 0; i < localStorage.length; i++) {
+                var k = localStorage.key(i);
+                if (k && (k === 'oauth_token' || k.indexOf('token') !== -1 || k.indexOf('oauth') !== -1)) {
+                  var v = localStorage.getItem(k);
+                  if (v && typeof v === 'string') {
+                    var tm = v.match(/2-[a-zA-Z0-9\\-_]{15,}/);
+                    if (tm) return tm[0];
+                  }
+                }
+              }
+              for (var j = 0; j < sessionStorage.length; j++) {
+                var sk = sessionStorage.key(j);
+                if (sk && (sk === 'oauth_token' || sk.indexOf('token') !== -1 || sk.indexOf('oauth') !== -1)) {
+                  var sv = sessionStorage.getItem(sk);
+                  if (sv && typeof sv === 'string') {
+                    var stm = sv.match(/2-[a-zA-Z0-9\\-_]{15,}/);
+                    if (stm) return stm[0];
+                  }
+                }
+              }
+            } catch (e) {}
+            return null;
+          })();
+        `)) as string | null
+        if (tok) await tryCandidate(tok)
+      } catch {}
+    }
+
     authWin.webContents.session.webRequest.onBeforeSendHeaders(
       { urls: ['https://api-v2.soundcloud.com/*', 'https://api.soundcloud.com/*'] },
       (details, cb) => {
         const auth = (details.requestHeaders['Authorization'] ||
           details.requestHeaders['authorization']) as string | undefined
-        if (!oauthToken && auth && /^OAuth\s+/i.test(auth)) {
-          oauthToken = auth.replace(/^OAuth\s+/i, '').trim()
-          getMe()
-            .then((u) => finish(u))
-            .catch(() => finish(null))
+        if (auth && /^OAuth\s+/i.test(auth)) {
+          void tryCandidate(auth)
+        }
+        const qm = details.url.match(/[?&](?:oauth_token|access_token)=([^&#]+)/i)
+        if (qm && qm[1]) {
+          void tryCandidate(decodeURIComponent(qm[1]))
         }
         cb({ requestHeaders: details.requestHeaders })
       }
     )
+
+    const onCookieChanged = (
+      _e: unknown,
+      cookie: Electron.Cookie,
+      _cause: string,
+      removed: boolean
+    ): void => {
+      if (removed || !(cookie.domain || '').includes('soundcloud.com')) return
+      const name = cookie.name.toLowerCase()
+      if ((name === 'oauth_token' || name === '_sc_auth_token') && cookie.value) {
+        void tryCandidate(cookie.value)
+      }
+    }
+    authWin.webContents.session.cookies.on('changed', onCookieChanged)
+    authWin.webContents.on('did-finish-load', () => void inspectSession())
+    timer = setInterval(() => void inspectSession(), 1200)
+
     authWin.on('closed', () => {
+      authWin.webContents.session.cookies.removeListener('changed', onCookieChanged)
+      if (timer) {
+        clearInterval(timer)
+        timer = null
+      }
       if (!done) {
         done = true
         resolve(null)
       }
     })
-    authWin.loadURL('https://soundcloud.com/signin')
+    void authWin.loadURL('https://soundcloud.com/signin', { userAgent: UA })
   })
 }
 
@@ -833,11 +981,28 @@ export async function getPersonalMixes(): Promise<ScMix[]> {
   }
 }
 
-/** Resolve a progressive transcoding URL into a playable CDN stream URL. */
+/** Resolve a transcoding URL into a playable CDN stream URL. */
 export async function resolveStream(transcodingUrl: string): Promise<string> {
   const res = await authedFetch((id) => `${transcodingUrl}?client_id=${id}`)
   if (!res.ok) throw new Error(`SoundCloud stream resolve failed (${res.status})`)
   const data = (await res.json()) as { url?: string }
   if (!data.url) throw new Error('SoundCloud returned no stream URL')
   return data.url
+}
+
+/** Find a progressive MP3 transcoding URL for a track id if one exists. */
+export async function getProgressiveTranscodingUrl(trackId: string): Promise<string | null> {
+  const bare = trackId.replace(/^sc:/, '')
+  if (!/^\d+$/.test(bare)) return null
+  try {
+    const res = await authedFetch(
+      (id) => `${API}/tracks/${encodeURIComponent(bare)}?client_id=${id}`
+    )
+    if (!res.ok) return null
+    const sc = (await res.json()) as ScTrack
+    const prog = (sc.media?.transcodings || []).find((t) => t.format?.protocol === 'progressive')
+    return prog?.url || null
+  } catch {
+    return null
+  }
 }

@@ -54,8 +54,7 @@ function createNativeLocal(
     if (!destroyed) cb.onPlayingChange(d?.playing === true)
   }))
 
-  native.setMetadata({ title: track.title, artist: track.artist || 'Local', artwork: track.artwork || undefined })
-
+  // Lock-screen metadata/artwork/liked sync is owned solely by mediaSession.ts
   let wantPlay = false
   void url.then((u) => {
     if (destroyed) return

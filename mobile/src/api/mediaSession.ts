@@ -64,14 +64,18 @@ function installNativeIOS(): void {
     else if (name === 'previousTrack') get().prev()
     else if (name === 'remoteLike') {
       const current = get().queue[get().currentIndex]
-      if (current) void get().toggleLike(current)
+      if (current) {
+        const curLiked = get().likedIds.has(current.id)
+        if (typeof evt.liked !== 'boolean' || curLiked !== evt.liked) {
+          void get().toggleLike(current)
+        }
+      }
     }
   }
 
   // Push track metadata to the native bridge for lock-screen display.
-  // Uses postMessage directly — works even if the bridge isn't installed yet
-  // (postMessage is a no-op on a non-existent handler; the bridge will pick up
-  // metadata on next track change after it's installed).
+  // Single authoritative writer on iOS so per-provider audio handles never overwrite
+  // artwork, rate, or like status out of order.
   const sendToNative = (msg: Record<string, unknown>): void => {
     try {
       const handler = (window as unknown as { webkit?: { messageHandlers?: Record<string, { postMessage: (m: unknown) => void }> } })
@@ -83,41 +87,44 @@ function installNativeIOS(): void {
   let lastTrackId = ''
   let lastPlaying: boolean | null = null
   let lastPosWhole = -1
+  let lastDuration = 0
   let lastLiked: boolean | null = null
   usePlayer.subscribe((s) => {
     const track = s.queue[s.currentIndex]
-    if (!track) { lastTrackId = ''; lastPlaying = null; lastLiked = null; return }
-    const liked = s.likes.some((x) => x.id === track.id) || s.scLikes.some((x) => x.id === track.id)
+    if (!track) { lastTrackId = ''; lastPlaying = null; lastLiked = null; lastDuration = 0; return }
+    const liked = s.likedIds.has(track.id)
     if (track.id !== lastTrackId) {
       lastTrackId = track.id
       lastLiked = liked
-      const art = offlineArtForUri(track.uri) || track.artwork
+      const art = offlineArtFileForUri(track.uri) || track.artwork
       sendToNative({
         action: 'setMetadata',
         title: track.title,
-        artist: track.artist || 'SoundCloud',
+        artist: track.artist || 'Latency',
         artwork: art || undefined,
-        duration: track.durationSec,
+        duration: s.durationSec || track.durationSec || 0,
         liked
       })
       lastPlaying = null // force a playback-state push for the new track
+      lastPosWhole = Math.floor(s.positionSec)
+      lastDuration = s.durationSec || track.durationSec || 0
     } else if (liked !== lastLiked) {
       lastLiked = liked
       sendToNative({ action: 'setLiked', liked })
     }
-    // Push elapsed + rate to the lock screen so its progress bar animates. iOS
-    // extrapolates between updates from the rate, so we only need to push on a
-    // play/pause change or a seek (whole-second jump) — not every tick.
     const posWhole = Math.floor(s.positionSec)
+    const dur = s.durationSec || track.durationSec || 0
     const seeked = Math.abs(posWhole - lastPosWhole) > 1
-    if (s.isPlaying !== lastPlaying || seeked) {
+    const durChanged = dur > 0 && Math.abs(dur - lastDuration) > 0.5
+    if (s.isPlaying !== lastPlaying || seeked || durChanged) {
       lastPlaying = s.isPlaying
       lastPosWhole = posWhole
+      if (dur > 0) lastDuration = dur
       sendToNative({
         action: 'setPlaybackState',
         position: s.positionSec,
         playing: s.isPlaying,
-        duration: s.durationSec || track.durationSec || 0
+        duration: dur
       })
     } else {
       lastPosWhole = posWhole

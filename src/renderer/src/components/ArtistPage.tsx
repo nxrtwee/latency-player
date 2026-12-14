@@ -4,6 +4,7 @@ import { formatTotal } from '../util'
 import { PlayIcon, ShuffleIcon, ClockIcon, RadioIcon } from './Icons'
 import { TrackRow } from './TrackRow'
 import { ProviderBadge } from './ProviderBadge'
+import { handleCoverError } from '../cover'
 
 function compact(n?: number): string {
   if (n == null) return ''
@@ -39,11 +40,19 @@ export function ArtistPage(): JSX.Element {
   }
 
   const totalSec = tracks.reduce((s, t) => s + (t.durationSec ?? 0), 0)
-  // SoundCloud reports followers; Yandex reports monthly listeners.
+  // SoundCloud reports followers; Yandex/YouTube/Spotify report monthly listeners.
   const isYm = artist.provider === 'yandex'
-  const statText = compact(isYm ? artist.monthlyListeners : artist.followers)
-  const statLabel = isYm ? t('listeners') : t('followers')
-  // Per-track play counts (SoundCloud exposes them; Yandex's API doesn't).
+  const isYt = artist.provider === 'youtube'
+  const isSp = artist.provider === 'spotify'
+  const statVal = isYm
+    ? artist.monthlyListeners
+    : isYt || isSp
+      ? artist.monthlyListeners ?? artist.followers
+      : artist.followers
+  const statText = compact(statVal)
+  const statLabel =
+    isYm || ((isYt || isSp) && artist.monthlyListeners != null) ? t('listeners') : t('followers')
+  // Per-track play counts (SoundCloud and YT Music expose them).
   const hasPlays = tracks.some((tr) => tr.playCount != null)
 
   return (
@@ -52,7 +61,22 @@ export function ArtistPage(): JSX.Element {
 
       <header className="ph artist-head">
         <div className="artist-avatar">
-          {artist.avatar ? <img src={artist.avatar} alt="" /> : <span>{artist.name[0] ?? '?'}</span>}
+          {artist.avatar ? (
+            <img
+              key={artist.avatar}
+              src={artist.avatar}
+              alt=""
+              onError={(e) =>
+                handleCoverError(e, {
+                  kind: 'artist',
+                  name: artist.name,
+                  provider: artist.provider
+                })
+              }
+            />
+          ) : (
+            <span>{artist.name[0] ?? '?'}</span>
+          )}
         </div>
         <div className="ph-info">
           <span className="ph-label">
@@ -95,11 +119,11 @@ export function ArtistPage(): JSX.Element {
             >
               <ShuffleIcon size={18} />
             </button>
-            {isYm && ymAuth && (
+            {((isYm && ymAuth) || isYt) && (
               <button
                 className="btn-round"
-                title={t('waveByArtist')}
-                onClick={() => void startArtistRadioById(artist.id, 'yandex', artist.name)}
+                title={isYm ? t('waveByArtist') : t('stationFromArtist')}
+                onClick={() => void startArtistRadioById(artist.id, artist.provider, artist.name)}
               >
                 <RadioIcon size={18} />
               </button>
@@ -151,7 +175,23 @@ export function ArtistPage(): JSX.Element {
                 title={al.title}
               >
                 <div className="album-cover">
-                  {al.cover ? <img src={al.cover} alt="" /> : <span>♪</span>}
+                  {al.cover ? (
+                    <img
+                      key={al.cover}
+                      src={al.cover}
+                      alt=""
+                      onError={(e) =>
+                        handleCoverError(e, {
+                          kind: 'album',
+                          title: al.title,
+                          artist: artist.name,
+                          provider: al.provider
+                        })
+                      }
+                    />
+                  ) : (
+                    <span>♪</span>
+                  )}
                 </div>
                 <span className="album-title">{al.title}</span>
                 {al.year != null && <span className="album-year">{al.year}</span>}
@@ -168,7 +208,22 @@ export function ArtistPage(): JSX.Element {
             {similar.map((a) => (
               <button key={a.id} className="similar-card" onClick={() => openArtist(a)} title={a.name}>
                 <div className="similar-av">
-                  {a.avatar ? <img src={a.avatar} alt="" /> : <span>{a.name[0] ?? '?'}</span>}
+                  {a.avatar ? (
+                    <img
+                      key={a.avatar}
+                      src={a.avatar}
+                      alt=""
+                      onError={(e) =>
+                        handleCoverError(e, {
+                          kind: 'artist',
+                          name: a.name,
+                          provider: a.provider
+                        })
+                      }
+                    />
+                  ) : (
+                    <span>{a.name[0] ?? '?'}</span>
+                  )}
                 </div>
                 <span className="similar-name">{a.name}</span>
               </button>

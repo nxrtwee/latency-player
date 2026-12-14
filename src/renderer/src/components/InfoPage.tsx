@@ -1,5 +1,5 @@
 import { usePlayer } from '../store'
-import { SoundCloudIcon, YandexIcon } from './Icons'
+import { SoundCloudIcon, YandexIcon, YouTubeMusicIcon, SpotifyIcon } from './Icons'
 import type { InfoService } from '../store'
 
 const INFO: Record<
@@ -31,6 +31,32 @@ const INFO: Record<
     ],
     color: '#ffcc00',
     Icon: YandexIcon
+  },
+  youtube: {
+    name: 'YouTube Music',
+    tagline: 'Massive catalogue, radio and albums.',
+    blurb:
+      'Stream official songs, artist discographies, albums, playlists and endless radio directly via YouTube Music without login.',
+    bullets: [
+      'Full artist pages, albums, singles & similar artists',
+      'Instant track and artist radio',
+      '10-band equalizer, loudness normalization & offline download'
+    ],
+    color: '#ff0033',
+    Icon: YouTubeMusicIcon
+  },
+  spotify: {
+    name: 'Spotify',
+    tagline: 'Global catalog, artists, albums & personal library.',
+    blurb:
+      'Browse Spotify tracks, artist discographies, albums, playlists and import your liked songs directly after signing into your Spotify account.',
+    bullets: [
+      'Full artist profiles with listeners, discography & similar artists',
+      'Search across tracks, artists, albums & editorial playlists',
+      'Account login with one-click liked tracks import'
+    ],
+    color: '#1ed760',
+    Icon: SpotifyIcon
   }
 }
 
@@ -42,7 +68,7 @@ export function InfoPage(): JSX.Element {
   const { Icon } = info
 
   function openExplore(): void {
-    setSearchSource(service === 'yandex' ? 'yandex' : 'soundcloud')
+    setSearchSource(service)
     setSource('explore')
   }
 

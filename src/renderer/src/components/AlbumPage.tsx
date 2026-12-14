@@ -1,9 +1,12 @@
+import { useState } from 'react'
 import { usePlayer } from '../store'
 import { useT } from '../i18n'
 import { formatTotal } from '../util'
-import { PlayIcon, ShuffleIcon, ClockIcon } from './Icons'
+import { PlayIcon, ShuffleIcon, ClockIcon, PlusIcon, CheckIcon } from './Icons'
 import { TrackRow } from './TrackRow'
 import { ProviderBadge } from './ProviderBadge'
+import { ListMenu } from './ListMenu'
+import { handleCoverError } from '../cover'
 
 export function AlbumPage(): JSX.Element {
   const t = useT()
@@ -13,6 +16,10 @@ export function AlbumPage(): JSX.Element {
   const playQueue = usePlayer((s) => s.playQueue)
   const shuffle = usePlayer((s) => s.shuffle)
   const toggleShuffle = usePlayer((s) => s.toggleShuffle)
+  const saveServicePlaylist = usePlayer((s) => s.saveServicePlaylist)
+  const playlists = usePlayer((s) => s.playlists)
+  const [savingPl, setSavingPl] = useState(false)
+  const [justSaved, setJustSaved] = useState(false)
 
   if (!album) return <section className="tracklist" />
 
@@ -35,7 +42,23 @@ export function AlbumPage(): JSX.Element {
 
       <header className="ph">
         <div className="ph-cover">
-          {cover ? <img src={cover} alt="" /> : <span className="ph-cover-glyph">♪</span>}
+          {cover ? (
+            <img
+              key={cover}
+              src={cover}
+              alt=""
+              onError={(e) =>
+                handleCoverError(e, {
+                  kind: 'album',
+                  title: album.title,
+                  artist: album.artist,
+                  provider: album.provider
+                })
+              }
+            />
+          ) : (
+            <span className="ph-cover-glyph">♪</span>
+          )}
         </div>
         <div className="ph-info">
           <span className="ph-label">
@@ -79,6 +102,31 @@ export function AlbumPage(): JSX.Element {
             >
               <ShuffleIcon size={18} />
             </button>
+            <button
+              className={`btn-round ${justSaved || playlists.some((p) => p.originProvider === album.provider && p.name === album.title) ? 'done' : ''}`}
+              title={justSaved ? t('libSavedToPlaylists') : t('libSavePlaylistToLib')}
+              disabled={!tracks.length || savingPl}
+              onClick={async () => {
+                if (!tracks.length || savingPl) return
+                setSavingPl(true)
+                try {
+                  await saveServicePlaylist(album.title, tracks, album.provider)
+                  setJustSaved(true)
+                  setTimeout(() => setJustSaved(false), 3000)
+                } finally {
+                  setSavingPl(false)
+                }
+              }}
+            >
+              {savingPl ? (
+                <span className="btn-spin" />
+              ) : justSaved ? (
+                <CheckIcon size={18} />
+              ) : (
+                <PlusIcon size={18} />
+              )}
+            </button>
+            <ListMenu tracks={tracks} />
           </div>
         </div>
       </header>

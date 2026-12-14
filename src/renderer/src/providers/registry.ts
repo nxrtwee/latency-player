@@ -3,9 +3,11 @@ import type { PlaybackProvider } from './types'
 import { localProvider } from './local'
 import { soundcloudProvider } from './soundcloud'
 import { yandexProvider } from './yandex'
+import { youtubeProvider } from './youtube'
+import { spotifyProvider } from './spotify'
 
 // The registry is the single extension point: register a provider here and the
-// rest of the app can play its tracks. Future: soundcloudProvider, etc.
+// rest of the app can play its tracks.
 const providers = new Map<ProviderId, PlaybackProvider>()
 
 export function registerProvider(provider: PlaybackProvider): void {
@@ -19,3 +21,5 @@ export function getProvider(id: ProviderId): PlaybackProvider | undefined {
 registerProvider(localProvider)
 registerProvider(soundcloudProvider)
 registerProvider(yandexProvider)
+registerProvider(youtubeProvider)
+registerProvider(spotifyProvider)

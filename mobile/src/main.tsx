@@ -13,6 +13,8 @@ import './api/shim'
 import './api/localProvider'
 import './api/scProvider'
 import './api/ymProvider'
+import './api/ytProvider'
+import './api/spProvider'
 
 import React from 'react'
 import ReactDOM from 'react-dom/client'

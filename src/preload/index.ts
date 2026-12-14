@@ -29,6 +29,9 @@ const api = {
   ): Promise<{ timeSec: number; body: string; user: string; avatar?: string }[]> =>
     ipcRenderer.invoke('sc:comments', trackId),
   scLogin: (): Promise<Artist | null> => ipcRenderer.invoke('sc:login'),
+  scLoginWithToken: (token: string): Promise<Artist | null> =>
+    ipcRenderer.invoke('sc:loginWithToken', token),
+  scOpenBrowserSignin: (): Promise<void> => ipcRenderer.invoke('sc:openBrowserSignin'),
   scLogout: (): Promise<void> => ipcRenderer.invoke('sc:logout'),
   scMe: (): Promise<Artist | null> => ipcRenderer.invoke('sc:me'),
   scIsAuthed: (): Promise<boolean> => ipcRenderer.invoke('sc:isAuthed'),
@@ -92,6 +95,144 @@ const api = {
     seconds?: number
   ): Promise<void> => ipcRenderer.invoke('ym:waveFeedback', stationId, type, trackId, seconds),
 
+  ytmSearch: (query: string): Promise<Track[]> => ipcRenderer.invoke('ytm:search', query),
+  ytmSearchArtists: (query: string): Promise<Artist[]> =>
+    ipcRenderer.invoke('ytm:searchArtists', query),
+  ytmSearchAlbums: (query: string): Promise<Album[]> =>
+    ipcRenderer.invoke('ytm:searchAlbums', query),
+  ytmSearchPlaylists: (query: string): Promise<Album[]> =>
+    ipcRenderer.invoke('ytm:searchPlaylists', query),
+  ytmArtist: (artistId: string): Promise<Artist | null> =>
+    ipcRenderer.invoke('ytm:artist', artistId),
+  ytmTrackArtist: (videoId: string): Promise<Artist | null> =>
+    ipcRenderer.invoke('ytm:trackArtist', videoId),
+  ytmArtistTracks: (artistId: string): Promise<Track[]> =>
+    ipcRenderer.invoke('ytm:artistTracks', artistId),
+  ytmSimilarArtists: (artistId: string): Promise<Artist[]> =>
+    ipcRenderer.invoke('ytm:similarArtists', artistId),
+  ytmArtistAlbums: (artistId: string): Promise<Album[]> =>
+    ipcRenderer.invoke('ytm:artistAlbums', artistId),
+  ytmAlbumTracks: (albumId: string): Promise<Track[]> =>
+    ipcRenderer.invoke('ytm:albumTracks', albumId),
+  ytmRelated: (videoId: string): Promise<Track[]> => ipcRenderer.invoke('ytm:related', videoId),
+  ytmArtistRadio: (artistId: string): Promise<Track[]> =>
+    ipcRenderer.invoke('ytm:artistRadio', artistId),
+  ytmReachable: (): Promise<boolean> => ipcRenderer.invoke('ytm:reachable'),
+  ytmResolveStream: (videoId: string): Promise<{ url: string; loudnessLufs?: number }> =>
+    ipcRenderer.invoke('ytm:resolveStream', videoId),
+  ytmLogin: (): Promise<Artist | null> => ipcRenderer.invoke('ytm:login'),
+  ytmLogout: (): Promise<void> => ipcRenderer.invoke('ytm:logout'),
+  ytmMe: (): Promise<Artist | null> => ipcRenderer.invoke('ytm:me'),
+  ytmIsAuthed: (): Promise<boolean> => ipcRenderer.invoke('ytm:isAuthed'),
+  ytmWebPlayTrack: (videoId: string, sessionId: number, initialVolume?: number): Promise<void> =>
+    ipcRenderer.invoke('ytm:webPlayTrack', videoId, sessionId, initialVolume),
+  ytmWebPlay: (sessionId: number): Promise<void> => ipcRenderer.invoke('ytm:webPlay', sessionId),
+  ytmWebPause: (sessionId: number): Promise<void> => ipcRenderer.invoke('ytm:webPause', sessionId),
+  ytmWebSeek: (sessionId: number, sec: number): Promise<void> =>
+    ipcRenderer.invoke('ytm:webSeek', sessionId, sec),
+  ytmWebSetVolume: (sessionId: number, vol: number): Promise<void> =>
+    ipcRenderer.invoke('ytm:webSetVolume', sessionId, vol),
+  ytmWebStop: (sessionId?: number): Promise<void> => ipcRenderer.invoke('ytm:webStop', sessionId),
+  ytmShowPlayerWindow: (url?: string): Promise<void> =>
+    ipcRenderer.invoke('ytm:showPlayerWindow', url),
+  spSearch: (query: string): Promise<Track[]> => ipcRenderer.invoke('sp:search', query),
+  spSearchArtists: (query: string): Promise<Artist[]> =>
+    ipcRenderer.invoke('sp:searchArtists', query),
+  spSearchAlbums: (query: string): Promise<Album[]> =>
+    ipcRenderer.invoke('sp:searchAlbums', query),
+  spSearchPlaylists: (query: string): Promise<Album[]> =>
+    ipcRenderer.invoke('sp:searchPlaylists', query),
+  spArtist: (artistId: string): Promise<Artist | null> => ipcRenderer.invoke('sp:artist', artistId),
+  spTrackArtist: (trackId: string): Promise<Artist | null> =>
+    ipcRenderer.invoke('sp:trackArtist', trackId),
+  spArtistTracks: (artistId: string): Promise<Track[]> =>
+    ipcRenderer.invoke('sp:artistTracks', artistId),
+  spSimilarArtists: (artistId: string): Promise<Artist[]> =>
+    ipcRenderer.invoke('sp:similarArtists', artistId),
+  spArtistAlbums: (artistId: string): Promise<Album[]> =>
+    ipcRenderer.invoke('sp:artistAlbums', artistId),
+  spAlbumTracks: (albumId: string, kind?: 'album' | 'playlist'): Promise<Track[]> =>
+    ipcRenderer.invoke('sp:albumTracks', albumId, kind),
+  spReachable: (): Promise<boolean> => ipcRenderer.invoke('sp:reachable'),
+  spLogin: (): Promise<Artist | null> => ipcRenderer.invoke('sp:login'),
+  spLogout: (): Promise<void> => ipcRenderer.invoke('sp:logout'),
+  spMe: (): Promise<Artist | null> => ipcRenderer.invoke('sp:me'),
+  spIsAuthed: (): Promise<boolean> => ipcRenderer.invoke('sp:isAuthed'),
+  spMyLikes: (): Promise<Track[]> => ipcRenderer.invoke('sp:myLikes'),
+  spMyPlaylists: (): Promise<Album[]> => ipcRenderer.invoke('sp:myPlaylists'),
+  spSetLike: (trackId: string, liked: boolean): Promise<boolean> =>
+    ipcRenderer.invoke('sp:setLike', trackId, liked),
+  spWebPlayTrack: (trackId: string, sessionId: number, initialVolume?: number): Promise<void> =>
+    ipcRenderer.invoke('sp:webPlayTrack', trackId, sessionId, initialVolume),
+  spWebPlay: (sessionId: number): Promise<void> => ipcRenderer.invoke('sp:webPlay', sessionId),
+  spWebPause: (sessionId: number): Promise<void> => ipcRenderer.invoke('sp:webPause', sessionId),
+  spWebSeek: (sessionId: number, sec: number): Promise<void> =>
+    ipcRenderer.invoke('sp:webSeek', sessionId, sec),
+  spWebSetVolume: (sessionId: number, vol: number): Promise<void> =>
+    ipcRenderer.invoke('sp:webSetVolume', sessionId, vol),
+  spWebStop: (sessionId?: number): Promise<void> => ipcRenderer.invoke('sp:webStop', sessionId),
+  onYtmPlayerEvent: (
+    cb: (ev: {
+      sessionId: number
+      type: 'ready' | 'time' | 'duration' | 'playing' | 'ended' | 'error'
+      timeSec?: number
+      durationSec?: number
+      playing?: boolean
+      error?: string
+      loudnessLufs?: number
+    }) => void
+  ): (() => void) => {
+    const listener = (
+      _e: unknown,
+      ev: {
+        sessionId: number
+        type: 'ready' | 'time' | 'duration' | 'playing' | 'ended' | 'error'
+        timeSec?: number
+        durationSec?: number
+        playing?: boolean
+        error?: string
+        loudnessLufs?: number
+      }
+    ): void => cb(ev)
+    ipcRenderer.on('ytm:playerEvent', listener)
+    return () => ipcRenderer.removeListener('ytm:playerEvent', listener)
+  },
+  onSpPlayerEvent: (
+    cb: (ev: {
+      sessionId: number
+      type: 'ready' | 'time' | 'duration' | 'playing' | 'ended' | 'error'
+      timeSec?: number
+      durationSec?: number
+      playing?: boolean
+      error?: string
+      unavailable?: boolean
+    }) => void
+  ): (() => void) => {
+    const listener = (
+      _e: unknown,
+      ev: {
+        sessionId: number
+        type: 'ready' | 'time' | 'duration' | 'playing' | 'ended' | 'error'
+        timeSec?: number
+        durationSec?: number
+        playing?: boolean
+        error?: string
+        unavailable?: boolean
+      }
+    ): void => cb(ev)
+    ipcRenderer.on('sp:playerEvent', listener)
+    return () => ipcRenderer.removeListener('sp:playerEvent', listener)
+  },
+  verifyGenius: (targetUrl?: string): Promise<boolean> =>
+    ipcRenderer.invoke('lyrics:verifyGenius', targetUrl),
+  spResolveCrossSource: (
+    track: Track,
+    mode: import('../shared/types').SpotifyStreamSource
+  ): Promise<Track | null> => ipcRenderer.invoke('sp:resolveCrossSource', track, mode),
+  resolveCoverFallback: (
+    req: import('../shared/types').CoverFallbackRequest
+  ): Promise<string | null> => ipcRenderer.invoke('covers:resolveFallback', req),
+
   getLikes: (): Promise<Track[]> => ipcRenderer.invoke('likes:get'),
   toggleLike: (track: Track): Promise<Track[]> => ipcRenderer.invoke('likes:toggle', track),
   addManyLikes: (tracks: Track[]): Promise<Track[]> =>
@@ -99,6 +240,12 @@ const api = {
   // Order-replacing write — the import half of the cross-platform likes sync
   // (shared/sync.ts) needs to reproduce the exporting device's exact order.
   setLikes: (tracks: Track[]): Promise<Track[]> => ipcRenderer.invoke('likes:setAll', tracks),
+  refreshLikesAvailability: (tracks: Track[]): Promise<Track[]> =>
+    ipcRenderer.invoke('likes:refreshAvailability', tracks),
+  updateTrackMeta: (
+    track: Track
+  ): Promise<{ likes: Track[]; playlists: Playlist[] }> =>
+    ipcRenderer.invoke('track:updateMeta', track),
   removeProviderLikes: (providerId: Track['providerId']): Promise<Track[]> =>
     ipcRenderer.invoke('likes:removeProvider', providerId),
   scSetLike: (id: string, liked: boolean): Promise<boolean> =>
@@ -112,6 +259,8 @@ const api = {
   windowMaximize: (): void => ipcRenderer.send('window:maximize'),
   windowClose: (): void => ipcRenderer.send('window:close'),
   windowIsMaximized: (): Promise<boolean> => ipcRenderer.invoke('window:isMaximized'),
+  setAutoWindowScale: (mode: 'auto' | '100' | '90' | '85' | '80' | '75'): Promise<void> =>
+    ipcRenderer.invoke('window:setAutoScale', mode),
   pickBackground: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickImage'),
   pickVideo: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickVideo'),
   // Text-file transport for the likes sync file. `saveJsonFile` resolves to the
@@ -143,10 +292,13 @@ const api = {
   searchLyricsCandidates: (
     title: string,
     artist: string,
-    durationSec?: number
+    durationSec?: number,
+    allowTitleFallback?: boolean
   ): Promise<{
     candidates: Array<{
       id: number
+      source?: 'lrclib' | 'genius' | 'lyricsovh'
+      url?: string
       trackName: string
       artistName: string
       albumName?: string
@@ -158,13 +310,15 @@ const api = {
       plainLyrics?: string | null
     }>
     isFallbackTitleOnly: boolean
-  }> => ipcRenderer.invoke('lyrics:searchCandidates', title, artist, durationSec),
+  }> => ipcRenderer.invoke('lyrics:searchCandidates', title, artist, durationSec, allowTitleFallback),
   applyLyricsCandidate: (
     title: string,
     artist: string,
     durationSec: number | undefined,
     candidate: {
       id: number
+      source?: 'lrclib' | 'genius' | 'lyricsovh'
+      url?: string
       trackName: string
       artistName: string
       albumName?: string
@@ -184,6 +338,26 @@ const api = {
     trackName?: string
     artistName?: string
   }> => ipcRenderer.invoke('lyrics:applyCandidate', title, artist, durationSec, candidate),
+  applyLyricsUrl: (
+    title: string,
+    artist: string,
+    durationSec: number | undefined,
+    url: string
+  ): Promise<
+    | {
+        ok: true
+        result: {
+          source: string
+          synced: boolean
+          manual?: boolean
+          lines: { timeSec: number; text: string }[]
+          plain: string | null
+          trackName?: string
+          artistName?: string
+        }
+      }
+    | { ok: false; reason: 'invalid_url' | 'cloudflare_blocked' | 'not_found' | 'fetch_failed' }
+  > => ipcRenderer.invoke('lyrics:fromUrl', title, artist, durationSec, url),
   clearLyricsCache: (): Promise<void> => ipcRenderer.invoke('lyrics:clearCache'),
   searchByLyrics: (
     query: string
@@ -247,7 +421,8 @@ const api = {
   ): void => ipcRenderer.send('nowplaying:update', np),
 
   getPlaylists: (): Promise<Playlist[]> => ipcRenderer.invoke('playlists:get'),
-  createPlaylist: (name: string): Promise<Playlist[]> => ipcRenderer.invoke('playlists:create', name),
+  createPlaylist: (name: string, originProvider?: Track['providerId']): Promise<Playlist[]> =>
+    ipcRenderer.invoke('playlists:create', name, originProvider),
   renamePlaylist: (id: string, name: string): Promise<Playlist[]> =>
     ipcRenderer.invoke('playlists:rename', id, name),
   removePlaylist: (id: string): Promise<Playlist[]> => ipcRenderer.invoke('playlists:remove', id),
@@ -267,6 +442,23 @@ const api = {
     const listener = (_e: unknown, id: string): void => cb(id)
     ipcRenderer.on('hotkey:trigger', listener)
     return () => ipcRenderer.removeListener('hotkey:trigger', listener)
+  },
+  onSmtcAction: (
+    cb: (
+      action:
+        | 'play'
+        | 'pause'
+        | 'nexttrack'
+        | 'previoustrack'
+        | 'seekto'
+        | 'seekbackward'
+        | 'seekforward',
+      arg?: number
+    ) => void
+  ): (() => void) => {
+    const listener = (_e: unknown, action: any, arg?: number): void => cb(action, arg)
+    ipcRenderer.on('smtc:action', listener)
+    return () => ipcRenderer.removeListener('smtc:action', listener)
   }
 }
 

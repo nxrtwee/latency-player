@@ -68,8 +68,10 @@
     }
   },
   "dependencies": {
+    "googlevideo": "^5.2.0",
     "hls.js": "^1.6.16",
-    "music-metadata": "^10.6.0"
+    "music-metadata": "^10.6.0",
+    "youtubei.js": "^18.3.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

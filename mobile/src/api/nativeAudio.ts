@@ -27,7 +27,7 @@ export interface NativeAudioHandle {
   setLeveler(enabled: boolean, target: number, strength: string): Promise<void>
   getPosition(): Promise<number>
   getDuration(): Promise<number>
-  setMetadata(opts: { title: string; artist: string; artwork?: string; duration?: number }): Promise<void>
+  setMetadata(opts: { title: string; artist: string; artwork?: string; duration?: number; liked?: boolean }): Promise<void>
   setActive(): Promise<void>
   on(event: string, cb: ListenerCallback): () => void
   destroy(): void
@@ -137,7 +137,7 @@ export function createNativeAudio(): NativeAudioHandle | null {
     },
     async getPosition() { return requestNumber('getPosition', (r) => { posResolve = r }) },
     async getDuration() { return requestNumber('getDuration', (r) => { durResolve = r }) },
-    async setMetadata(opts) { send({ action: 'setMetadata', title: opts.title, artist: opts.artist, artwork: opts.artwork, duration: opts.duration }) },
+    async setMetadata(opts) { send({ action: 'setMetadata', title: opts.title, artist: opts.artist, artwork: opts.artwork, duration: opts.duration, ...(typeof opts.liked === 'boolean' ? { liked: opts.liked } : {}) }) },
     async setActive() { if (!destroyed) send({ action: 'setActive' }) },
     on(event: string, cb: ListenerCallback): () => void {
       const list = listeners.get(event) ?? []
@@ -208,7 +208,7 @@ export function onNativeGlobal(event: string, cb: ListenerCallback): () => void 
 }
 
 export function openNativeAuth(
-  provider: 'yandex' | 'soundcloud',
+  provider: 'yandex' | 'soundcloud' | 'spotify',
   onCandidate?: (token: string) => Promise<boolean>
 ): Promise<{ token?: string; canceled?: boolean }> {
   if (!hasNativeAuth()) return Promise.resolve({ canceled: true })

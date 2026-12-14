@@ -2,10 +2,11 @@ import type { CSSProperties } from 'react'
 import { usePlayer } from '../store'
 import { useT } from '../i18n'
 import { formatTime } from '../util'
-import { useCover } from '../cover'
+import { handleCoverError, useCover } from '../cover'
 import { COARSE_POINTER } from '../touch'
 import { Slider } from './Slider'
 import { Waveform } from './Waveform'
+import { ArtistLinks } from './ArtistLinks'
 import {
   PlayIcon,
   PauseIcon,
@@ -49,8 +50,6 @@ export function PlayerBar(): JSX.Element {
   const autopilotLoading = usePlayer((s) => s.autopilotLoading)
   const toggleAutopilot = usePlayer((s) => s.toggleAutopilot)
   const setSource = usePlayer((s) => s.setSource)
-  const openArtist = usePlayer((s) => s.openArtist)
-  const openArtistFromTrack = usePlayer((s) => s.openArtistFromTrack)
   const skin = usePlayer((s) => s.skin)
   const playerBarWidth = usePlayer((s) => s.playerBarWidth)
   const playerBarHeight = usePlayer((s) => s.playerBarHeight)
@@ -99,48 +98,25 @@ export function PlayerBar(): JSX.Element {
             {/* key by track id → remounts on track change so the CSS entrance
                 animation replays (theme-specific: oldgen simple, nextgen fancy). */}
             <div className="pb-art" key={track.id}>
-              {cover ? <img src={cover} alt="" /> : <span>♫</span>}
+              {cover ? <img key={cover} src={cover} alt="" onError={(e) => handleCoverError(e, track)} /> : <span>♫</span>}
             </div>
             <div className="pb-meta" key={`${track.id}-meta`}>
-              <span
-                className="pb-title clickable"
-                onClick={() => setSource('comments')}
-                title={t('comments')}
-              >
-                {track.title}
-              </span>
-              <span className="pb-artist">
-                {track.artists && track.artists.length > 0 ? (
-                  // Each credited artist is its OWN link — not the whole line as a
-                  // single click target.
-                  track.artists.map((a, idx) => (
-                    <span key={`${a.id ?? a.name}-${idx}`}>
-                      {idx > 0 && <span className="artist-sep">, </span>}
-                      <button
-                        className="artist-link"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          if (a.id) openArtist({ id: a.id, name: a.name, provider: track.providerId })
-                          else openArtistFromTrack(track)
-                        }}
-                      >
-                        {a.name}
-                      </button>
-                    </span>
-                  ))
-                ) : track.artistId || track.artist ? (
-                  <button
-                    className="artist-link"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      openArtistFromTrack(track)
-                    }}
-                  >
-                    {track.artist || 'Unknown artist'}
-                  </button>
-                ) : (
-                  track.artist || 'Unknown artist'
+              <div className="pb-title-row">
+                <span
+                  className="pb-title clickable"
+                  onClick={() => setSource('comments')}
+                  title={t('comments')}
+                >
+                  {track.title}
+                </span>
+                {track.explicit && (
+                  <span className="t-explicit-badge" title="Explicit">
+                    E
+                  </span>
                 )}
+              </div>
+              <span className="pb-artist">
+                <ArtistLinks track={track} stopPropagation />
               </span>
             </div>
             <button

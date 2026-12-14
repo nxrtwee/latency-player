@@ -41,7 +41,7 @@ export interface LikesBundle {
  * `media://local/...` path into one machine's filesystem, so it is dropped and
  * counted instead (the UI reports "N local skipped").
  */
-const PORTABLE: Track['providerId'][] = ['soundcloud', 'yandex']
+const PORTABLE: Track['providerId'][] = ['soundcloud', 'yandex', 'youtube', 'spotify']
 
 export function isPortableLike(t: Track): boolean {
   return PORTABLE.includes(t.providerId)
@@ -66,7 +66,11 @@ function isTrack(v: unknown): v is Track {
     typeof t.uri === 'string' &&
     !!t.uri &&
     typeof t.title === 'string' &&
-    (t.providerId === 'local' || t.providerId === 'soundcloud' || t.providerId === 'yandex')
+    (t.providerId === 'local' ||
+      t.providerId === 'soundcloud' ||
+      t.providerId === 'yandex' ||
+      t.providerId === 'youtube' ||
+      t.providerId === 'spotify')
   )
 }
 

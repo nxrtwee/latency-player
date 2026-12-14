@@ -1,7 +1,16 @@
 // Types shared between the main and renderer processes.
 
 /** Identifier of a playback source. Each maps to a PlaybackProvider in the renderer. */
-export type ProviderId = 'local' | 'soundcloud' | 'yandex'
+export type ProviderId = 'local' | 'soundcloud' | 'yandex' | 'youtube' | 'spotify'
+
+/** Preferred playback routing mode for Spotify tracks. */
+export type SpotifyStreamSource = 'spotify' | 'auto' | 'yandex' | 'soundcloud' | 'youtube'
+
+/** Fallback lookup hint when a provider's CDN artwork/avatar fails to load. */
+export type CoverFallbackRequest =
+  | { kind: 'track'; title: string; artist?: string; album?: string }
+  | { kind: 'artist'; name: string }
+  | { kind: 'album'; title: string; artist?: string }
 
 /**
  * A track is provider-agnostic metadata plus a `uri` the owning provider knows
@@ -36,6 +45,12 @@ export interface Track {
   loudnessLufs?: number
   /** True peak (linear, 1.0 = 0 dBFS) for headroom-limiting the makeup gain. */
   peak?: number
+  /** True when the source marks the track as having explicit lyrics/content. */
+  explicit?: boolean
+  /** True when the source platform removed or restricted playback (e.g. greyed-out Spotify track). */
+  unavailable?: boolean
+  /** User-selected replacement track from another source when the original is unavailable. */
+  altSource?: Track
 }
 
 /** A navigable artist/creator profile. */
@@ -76,4 +91,6 @@ export interface Playlist {
   id: string
   name: string
   tracks: Track[]
+  /** Service this playlist was created/imported from, when service-scoped. */
+  originProvider?: ProviderId
 }

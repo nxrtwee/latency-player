@@ -4,9 +4,9 @@ import react from '@vitejs/plugin-react'
 
 export default defineConfig({
   main: {
-    // music-metadata is ESM-only — bundle it into the CJS main output instead of
-    // externalizing, otherwise require() of it fails at runtime.
-    plugins: [externalizeDepsPlugin({ exclude: ['music-metadata'] })],
+    // music-metadata, googlevideo, and youtubei.js are ESM-only — bundle them
+    // into the CJS main output instead of externalizing, otherwise require() fails at runtime.
+    plugins: [externalizeDepsPlugin({ exclude: ['music-metadata', 'googlevideo', 'youtubei.js'] })],
     resolve: {
       alias: { '@shared': resolve(__dirname, 'src/shared') }
     }

@@ -775,6 +775,9 @@ final class NativePlayer: NSObject {
     private var tempFileURL: URL?
     private var fadeTimer: DispatchSourceTimer?
     private var tapContext: TapContext?
+    private var timeControlObserver: NSKeyValueObservation?
+    private var lastSyncedPlaying: Bool?
+    private var lastSyncedAt: CFTimeInterval = 0
 
     init(id: String, bridge: NativeAudioBridge) {
         self.id = id
@@ -810,6 +813,8 @@ final class NativePlayer: NSObject {
         av.volume = max(0.0, min(1.0, masterVolume * fadeValue))
         av.allowsExternalPlayback = true
         self.player = av
+        lastSyncedPlaying = nil
+        lastSyncedAt = 0
         attachObservers(av)
         attachTap(to: item, asset: asset)
     }
@@ -842,15 +847,50 @@ final class NativePlayer: NSObject {
         }
     }
 
+    func isActivelyPlaying() -> Bool {
+        guard let av = player else { return false }
+        return av.timeControlStatus == .playing && av.rate > 0
+    }
+
+    private func effectiveDuration(for av: AVPlayer?) -> Double {
+        let itemDur = av?.currentItem?.duration.seconds ?? 0
+        if itemDur.isFinite && itemDur > 0 { return itemDur }
+        if currentDuration > 0 { return currentDuration }
+        return bridge?.fallbackDuration() ?? 0
+    }
+
+    private func syncLockScreen(force: Bool = false) {
+        guard let bridge = bridge, bridge.activePlayerId == id else { return }
+        let av = player
+        let pos = av?.currentTime().seconds ?? 0
+        let safePos = (pos.isFinite && pos >= 0) ? pos : 0
+        let dur = effectiveDuration(for: av)
+        let activePlay = isActivelyPlaying()
+        let now = CACurrentMediaTime()
+        if !force, lastSyncedPlaying == activePlay, now - lastSyncedAt < 1.5 {
+            return
+        }
+        lastSyncedPlaying = activePlay
+        lastSyncedAt = now
+        bridge.syncPlayerProgress(position: safePos, playing: activePlay, duration: dur)
+    }
+
     private func attachObservers(_ av: AVPlayer) {
         let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
         timeObserver = av.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             guard let self = self else { return }
             let sec = time.seconds
             guard sec.isFinite else { return }
-            let dur = av.currentItem?.duration.seconds ?? 0
-            let effectiveDur = (dur.isFinite && dur > 0) ? dur : (self.currentDuration > 0 ? self.currentDuration : 0)
+            let effectiveDur = self.effectiveDuration(for: av)
             self.bridge?.sendEvent("timeUpdate", id: self.id, data: ["position": sec, "duration": effectiveDur])
+            if self.isActivelyPlaying() && sec > 0 {
+                self.syncLockScreen(force: self.lastSyncedPlaying != true)
+            }
+        }
+        timeControlObserver = av.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                self?.syncLockScreen(force: true)
+            }
         }
         if let item = av.currentItem {
             didEndObserver = NotificationCenter.default.addObserver(
@@ -861,7 +901,9 @@ final class NativePlayer: NSObject {
             }
             statusObserver = item.observe(\.status, options: [.new]) { [weak self] it, _ in
                 guard let self = self else { return }
-                if it.status == .failed {
+                if it.status == .readyToPlay {
+                    self.syncLockScreen(force: true)
+                } else if it.status == .failed {
                     let e = it.error as NSError?
                     let base = e?.localizedDescription ?? "AVPlayerItem failed"
                     let underlying = (e?.userInfo[NSUnderlyingErrorKey] as? NSError)?.localizedDescription
@@ -877,16 +919,24 @@ final class NativePlayer: NSObject {
         isPlaying = true
         player?.play()
         bridge?.sendEvent("playingChange", id: id, data: ["playing": true])
+        syncLockScreen(force: true)
     }
 
     func pause() {
         isPlaying = false
         player?.pause()
         bridge?.sendEvent("playingChange", id: id, data: ["playing": false])
+        syncLockScreen(force: true)
     }
 
     func seek(to seconds: Double) {
-        player?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        let target = CMTime(seconds: seconds, preferredTimescale: 600)
+        player?.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            guard let self = self, finished else { return }
+            DispatchQueue.main.async {
+                self.syncLockScreen(force: true)
+            }
+        }
     }
 
     func applyEffectiveVolume() {
@@ -952,6 +1002,8 @@ final class NativePlayer: NSObject {
         didEndObserver = nil
         statusObserver?.invalidate()
         statusObserver = nil
+        timeControlObserver?.invalidate()
+        timeControlObserver = nil
         player?.pause()
         player = nil
         tapContext = nil
@@ -988,6 +1040,10 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
     }
 
     private var currentDuration: Double = 0
+    private var currentTrackLiked: Bool = false
+    private var currentArtworkUrl: String = ""
+    private var artworkGeneration: Int = 0
+    private let artworkCache = NSCache<NSString, UIImage>()
     private var nextHandler: NSObjectProtocol?
     private var prevHandler: NSObjectProtocol?
     private var playHandler: NSObjectProtocol?
@@ -1057,12 +1113,18 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
             players[handleId]?.setFade(to: targetNum, duration: durNum)
         case "setActive":
             activePlayerId = handleId
+            if let ap = activePlayer {
+                syncPlayerProgress(position: ap.currentTime(), playing: ap.isActivelyPlaying(), duration: ap.duration())
+            }
         case "destroy":
             if let p = players.removeValue(forKey: handleId) {
                 p.teardown()
             }
             if activePlayerId == handleId {
                 activePlayerId = players.keys.first
+                if let ap = activePlayer {
+                    syncPlayerProgress(position: ap.currentTime(), playing: ap.isActivelyPlaying(), duration: ap.duration())
+                }
             }
         case "setEq":
             let gains = (body["gains"] as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
@@ -1074,25 +1136,29 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
                 strength: body["strength"] as? String ?? "medium"
             )
         case "setMetadata":
-            if let dur = body["duration"] as? Double {
+            if let dur = (body["duration"] as? NSNumber)?.doubleValue {
                 players[handleId]?.currentDuration = dur
             }
             setMetadata(
                 title: body["title"] as? String ?? "",
                 artist: body["artist"] as? String ?? "",
                 artwork: body["artwork"] as? String,
-                duration: body["duration"] as? Double,
-                liked: body["liked"] as? Bool ?? false
+                duration: (body["duration"] as? NSNumber)?.doubleValue,
+                liked: body["liked"] as? Bool
             )
         case "setLiked":
             if let liked = body["liked"] as? Bool {
-                MPRemoteCommandCenter.shared().likeCommand.isActive = liked
+                currentTrackLiked = liked
+                let cmd = MPRemoteCommandCenter.shared().likeCommand
+                if cmd.isActive != liked {
+                    cmd.isActive = liked
+                }
             }
         case "setPlaybackState":
             updateNowPlayingProgress(
-                position: body["position"] as? Double,
+                position: (body["position"] as? NSNumber)?.doubleValue,
                 playing: body["playing"] as? Bool ?? false,
-                duration: body["duration"] as? Double
+                duration: (body["duration"] as? NSNumber)?.doubleValue
             )
         case "getPosition":
             let sec = players[handleId]?.currentTime() ?? 0
@@ -1191,49 +1257,120 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
         cc.likeCommand.localizedTitle = "Нравится"
         cc.likeCommand.localizedShortTitle = "Нравится"
         likeHandler = cc.likeCommand.addTarget { [weak self] _ in
-            self?.sendEvent("remoteLike", data: [:])
+            guard let self = self else { return .commandFailed }
+            let next = !self.currentTrackLiked
+            self.currentTrackLiked = next
+            cc.likeCommand.isActive = next
+            self.sendEvent("remoteLike", data: ["liked": next])
             return .success
         } as? NSObjectProtocol
     }
 
     // MARK: - Metadata
 
-    private func setMetadata(title: String, artist: String, artwork: String?, duration: Double?, liked: Bool = false) {
+    func fallbackDuration() -> Double {
+        return currentDuration
+    }
+
+    func syncPlayerProgress(position: Double, playing: Bool, duration: Double) {
+        updateNowPlayingProgress(position: position, playing: playing, duration: duration)
+    }
+
+    private func loadLocalOrDataArtwork(_ artStr: String) -> UIImage? {
+        if artStr.hasPrefix("data:"), let comma = artStr.firstIndex(of: ",") {
+            let b64 = String(artStr[artStr.index(after: comma)...])
+            if let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters) {
+                return UIImage(data: data)
+            }
+            return nil
+        }
+        if artStr.hasPrefix("file://"), let u = URL(string: artStr) {
+            return UIImage(contentsOfFile: u.path)
+        }
+        if let range = artStr.range(of: "_capacitor_file_") {
+            let localPath = String(artStr[range.upperBound...])
+            return UIImage(contentsOfFile: localPath)
+        }
+        return nil
+    }
+
+    private func applyArtworkImage(_ img: UIImage) {
+        var i = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+        i[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = i
+    }
+
+    private func setMetadata(title: String, artist: String, artwork: String?, duration: Double?, liked: Bool?) {
         if let d = duration, d.isFinite, d > 0 { currentDuration = d } else { currentDuration = 0 }
 
         let cc = MPRemoteCommandCenter.shared()
         cc.likeCommand.isEnabled = true
-        cc.likeCommand.isActive = liked
+        if let liked = liked {
+            currentTrackLiked = liked
+            if cc.likeCommand.isActive != liked {
+                cc.likeCommand.isActive = liked
+            }
+        }
 
         var info: [String: Any] = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
         info[MPMediaItemPropertyTitle] = title
         info[MPMediaItemPropertyArtist] = artist
         info[MPMediaItemPropertyAlbumTitle] = "Latency"
-        if currentDuration > 0 { info[MPMediaItemPropertyPlaybackDuration] = currentDuration }
+        if currentDuration > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = currentDuration
+        } else {
+            info.removeValue(forKey: MPMediaItemPropertyPlaybackDuration)
+        }
+
         let pos = activePlayer?.currentTime() ?? 0
-        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = pos.isFinite ? pos : 0
-        info[MPNowPlayingInfoPropertyPlaybackRate] = (activePlayer?.isPlaying == true) ? 1.0 : 0.0
-        info.removeValue(forKey: MPMediaItemPropertyArtwork)
+        let activePlay = activePlayer?.isActivelyPlaying() == true
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = (pos.isFinite && pos >= 0) ? pos : 0
+        info[MPNowPlayingInfoPropertyPlaybackRate] = activePlay ? 1.0 : 0.0
+
+        let artKey = (artwork ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        artworkGeneration += 1
+        let gen = artworkGeneration
+        if artKey != currentArtworkUrl {
+            currentArtworkUrl = artKey
+            info.removeValue(forKey: MPMediaItemPropertyArtwork)
+        }
+        if !artKey.isEmpty, let cached = artworkCache.object(forKey: artKey as NSString) {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            return
+        }
+        if !artKey.isEmpty, let directImg = loadLocalOrDataArtwork(artKey) {
+            artworkCache.setObject(directImg, forKey: artKey as NSString)
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: directImg.size) { _ in directImg }
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            return
+        }
+
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
 
-        if let artStr = artwork, let artURL = URL(string: artStr) {
-            DispatchQueue.global().async {
-                guard let data = try? Data(contentsOf: artURL), let img = UIImage(data: data) else { return }
+        if !artKey.isEmpty, let artURL = URL(string: artKey) {
+            var req = URLRequest(url: artURL, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 12)
+            req.setValue(NativeAudioBridge.browserUA, forHTTPHeaderField: "User-Agent")
+            URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+                guard let self = self,
+                      let data = data,
+                      let img = UIImage(data: data) else { return }
+                self.artworkCache.setObject(img, forKey: artKey as NSString)
                 DispatchQueue.main.async {
-                    var i = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-                    i[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
-                    MPNowPlayingInfoCenter.default().nowPlayingInfo = i
+                    guard gen == self.artworkGeneration else { return }
+                    self.applyArtworkImage(img)
                 }
-            }
+            }.resume()
         }
     }
 
     private func updateNowPlayingProgress(position: Double?, playing: Bool, duration: Double?) {
         if let d = duration, d.isFinite, d > 0 { currentDuration = d }
         var i = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-        if let p = position, p.isFinite { i[MPNowPlayingInfoPropertyElapsedPlaybackTime] = p }
+        if let p = position, p.isFinite, p >= 0 { i[MPNowPlayingInfoPropertyElapsedPlaybackTime] = p }
         if currentDuration > 0 { i[MPMediaItemPropertyPlaybackDuration] = currentDuration }
-        i[MPNowPlayingInfoPropertyPlaybackRate] = playing ? 1.0 : 0.0
+        let activePlay = activePlayer?.isActivelyPlaying() ?? playing
+        i[MPNowPlayingInfoPropertyPlaybackRate] = activePlay ? 1.0 : 0.0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = i
     }
 
@@ -1323,7 +1460,7 @@ final class AuthViewController: UIViewController, WKNavigationDelegate, WKUIDele
     override func viewDidLoad() {
         super.viewDidLoad()
         setupUI()
-        if provider == "soundcloud" {
+        if provider == "soundcloud" || provider == "spotify" {
             WKWebsiteDataStore.default().httpCookieStore.add(self)
             startPeriodicCheck()
         }
@@ -1333,7 +1470,12 @@ final class AuthViewController: UIViewController, WKNavigationDelegate, WKUIDele
     private func startPeriodicCheck() {
         checkTimer?.invalidate()
         checkTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
-            self?.checkSoundCloudAuth()
+            guard let self = self else { return }
+            if self.provider == "spotify" {
+                self.checkSpotifyAuth()
+            } else {
+                self.checkSoundCloudAuth()
+            }
         }
     }
 
@@ -1343,7 +1485,7 @@ final class AuthViewController: UIViewController, WKNavigationDelegate, WKUIDele
     }
 
     private func setupUI() {
-        title = provider == "yandex" ? "Яндекс Музыка" : "SoundCloud"
+        title = provider == "yandex" ? "Яндекс Музыка" : provider == "spotify" ? "Spotify" : "SoundCloud"
         view.backgroundColor = .systemBackground
         navigationController?.presentationController?.delegate = self
 
@@ -1444,6 +1586,10 @@ final class AuthViewController: UIViewController, WKNavigationDelegate, WKUIDele
             if let url = URL(string: urlStr) {
                 webView.load(URLRequest(url: url))
             }
+        } else if provider == "spotify" {
+            if let url = URL(string: "https://accounts.spotify.com/en/login?continue=https%3A%2F%2Fopen.spotify.com%2F") {
+                webView.load(URLRequest(url: url))
+            }
         } else {
             if let url = URL(string: "https://soundcloud.com/signin") {
                 webView.load(URLRequest(url: url))
@@ -1455,7 +1601,7 @@ final class AuthViewController: UIViewController, WKNavigationDelegate, WKUIDele
         guard !isCleanedUp else { return }
         isCleanedUp = true
         stopPeriodicCheck()
-        if provider == "soundcloud" {
+        if provider == "soundcloud" || provider == "spotify" {
             WKWebsiteDataStore.default().httpCookieStore.remove(self)
         }
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "latencyAuthCapture")
@@ -1548,10 +1694,24 @@ final class AuthViewController: UIViewController, WKNavigationDelegate, WKUIDele
         }
     }
 
+    private func checkSpotifyAuth() {
+        guard !isDone, provider == "spotify" else { return }
+        WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
+            guard let self = self, !self.isDone else { return }
+            for cookie in cookies {
+                if cookie.domain.contains("spotify.com") && cookie.name == "sp_dc" && !cookie.value.isEmpty {
+                    self.onCandidateToken(cookie.value)
+                }
+            }
+        }
+    }
+
     // MARK: - WKHTTPCookieStoreObserver
     func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
         if provider == "soundcloud" {
             checkSoundCloudAuth()
+        } else if provider == "spotify" {
+            checkSpotifyAuth()
         }
     }
 
@@ -1581,6 +1741,8 @@ final class AuthViewController: UIViewController, WKNavigationDelegate, WKUIDele
             }
         } else if provider == "soundcloud" {
             checkSoundCloudAuth()
+        } else if provider == "spotify" {
+            checkSpotifyAuth()
         }
     }
 
@@ -1593,6 +1755,8 @@ final class AuthViewController: UIViewController, WKNavigationDelegate, WKUIDele
             }
             if provider == "soundcloud" {
                 checkSoundCloudAuth()
+            } else if provider == "spotify" {
+                checkSpotifyAuth()
             }
             if let scheme = url.scheme?.lowercased(), scheme != "http" && scheme != "https" && scheme != "about" {
                 if UIApplication.shared.canOpenURL(url) {

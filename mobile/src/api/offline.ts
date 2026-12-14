@@ -15,6 +15,7 @@
 import type { Track } from '@shared/types'
 import { resolveStream as scResolveStream } from './soundcloud'
 import { resolveStream as ymResolveStream } from './yandex'
+import { rankSpotifyCrossSourceMatches } from './crossSource'
 import {
   base64ToBlob,
   convertSrc,
@@ -28,11 +29,38 @@ import {
 } from './capfs'
 import { isNativeAudioAvailable } from './nativeAudio'
 
-/** Resolve a track's direct CDN URL using its provider's resolver. */
-function resolveStream(track: Track): Promise<string> {
-  return track.providerId === 'yandex'
-    ? ymResolveStream(track.uri)
-    : scResolveStream(track.uri)
+async function resolveDownloadUrl(track: Track): Promise<{ url: string; effectiveTrack: Track }> {
+  if (track.altSource) {
+    if (track.altSource.providerId === 'yandex') {
+      return { url: await ymResolveStream(track.altSource.uri), effectiveTrack: track }
+    }
+    if (track.altSource.providerId === 'soundcloud') {
+      return { url: await scResolveStream(track.altSource.uri), effectiveTrack: track }
+    }
+  }
+  if (track.providerId === 'spotify') {
+    const ranked = await rankSpotifyCrossSourceMatches(track, 'auto')
+    for (const cand of ranked) {
+      if (cand.providerId === 'yandex') {
+        try {
+          return { url: await ymResolveStream(cand.uri, true), effectiveTrack: track }
+        } catch {
+          /* skip preview-only */
+        }
+      } else if (cand.providerId === 'soundcloud' && !isHlsUri(cand.uri)) {
+        try {
+          return { url: await scResolveStream(cand.uri), effectiveTrack: track }
+        } catch {
+          /* try next */
+        }
+      }
+    }
+    throw new Error('No downloadable exact match found for this Spotify track')
+  }
+  if (track.providerId === 'yandex') {
+    return { url: await ymResolveStream(track.uri), effectiveTrack: track }
+  }
+  return { url: await scResolveStream(track.uri), effectiveTrack: track }
 }
 
 const KEY = 'lp.m.offline'
@@ -97,8 +125,10 @@ export async function downloadTrack(track: Track): Promise<void> {
   const plugin = fs()
   const transfer = transferPlugin()
   if (isNative() && plugin && transfer) {
-    if (isHlsUri(track.uri)) throw new Error('Offline is available for progressive tracks only')
-    const url = await resolveStream(track) // resolve to a direct CDN mp3 (per provider)
+    if (track.providerId === 'soundcloud' && !track.altSource && isHlsUri(track.uri)) {
+      throw new Error('Offline is available for progressive tracks only')
+    }
+    const { url } = await resolveDownloadUrl(track) // resolve to direct CDN mp3
     // Ensure the offline/ folder exists, then stream the file straight to disk.
     try {
       await plugin.mkdir({ path: FOLDER, directory: DIR, recursive: true })

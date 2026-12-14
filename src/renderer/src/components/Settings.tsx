@@ -5,7 +5,13 @@ import { Toggle } from './Toggle'
 import { ColorPicker } from './ColorPicker'
 import { OverlayScrollbar } from './OverlayScrollbar'
 import { grabScroll } from '../grabScroll'
-import { CloseIcon, RealSoundCloudIcon, RealYandexMusicIcon } from './Icons'
+import {
+  CloseIcon,
+  RealSoundCloudIcon,
+  RealYandexMusicIcon,
+  RealYouTubeMusicIcon,
+  RealSpotifyIcon
+} from './Icons'
 import { HotkeysSettings } from './HotkeysSettings'
 
 const THEMES = [
@@ -25,13 +31,26 @@ export function Settings(): JSX.Element {
   const scAuth = usePlayer((s) => s.scAuth)
   const scConnecting = usePlayer((s) => s.scConnecting)
   const connectSoundCloud = usePlayer((s) => s.connectSoundCloud)
+  const connectSoundCloudWithToken = usePlayer((s) => s.connectSoundCloudWithToken)
   const disconnectSoundCloud = usePlayer((s) => s.disconnectSoundCloud)
+  const [scTokenOpen, setScTokenOpen] = useState(false)
+  const [scTokenVal, setScTokenVal] = useState('')
+  const [scTokenErr, setScTokenErr] = useState(false)
   const ymAuth = usePlayer((s) => s.ymAuth)
   const ymConnecting = usePlayer((s) => s.ymConnecting)
   const connectYandex = usePlayer((s) => s.connectYandex)
   const disconnectYandex = usePlayer((s) => s.disconnectYandex)
+  const ytmAuth = usePlayer((s) => s.ytmAuth)
+  const ytmConnecting = usePlayer((s) => s.ytmConnecting)
+  const connectYouTube = usePlayer((s) => s.connectYouTube)
+  const disconnectYouTube = usePlayer((s) => s.disconnectYouTube)
+  const spAuth = usePlayer((s) => s.spAuth)
+  const spConnecting = usePlayer((s) => s.spConnecting)
+  const connectSpotify = usePlayer((s) => s.connectSpotify)
+  const disconnectSpotify = usePlayer((s) => s.disconnectSpotify)
   const importYandexLikes = usePlayer((s) => s.importYandexLikes)
   const importSoundcloudLikes = usePlayer((s) => s.importSoundcloudLikes)
+  const importSpotifyLikes = usePlayer((s) => s.importSpotifyLikes)
   const removeImportedLikes = usePlayer((s) => s.removeImportedLikes)
   const mixSource = usePlayer((s) => s.mixSource)
   const setMixSource = usePlayer((s) => s.setMixSource)
@@ -39,10 +58,13 @@ export function Settings(): JSX.Element {
   // Import / remove-imported button state: 'idle' | 'busy' | a result message.
   const [scImport, setScImport] = useState<'idle' | 'busy' | string>('idle')
   const [ymImport, setYmImport] = useState<'idle' | 'busy' | string>('idle')
+  const [spImport, setSpImport] = useState<'idle' | 'busy' | string>('idle')
   const [scRemove, setScRemove] = useState<'idle' | 'busy' | string>('idle')
   const [ymRemove, setYmRemove] = useState<'idle' | 'busy' | string>('idle')
+  const [spRemove, setSpRemove] = useState<'idle' | 'busy' | string>('idle')
   const [scExport, setScExport] = useState<'idle' | 'busy' | string>('idle')
   const [ymExport, setYmExport] = useState<'idle' | 'busy' | string>('idle')
+  const [spExport, setSpExport] = useState<'idle' | 'busy' | string>('idle')
   const t2 = useT()
   async function runImport(
     fn: () => Promise<number>,
@@ -54,7 +76,7 @@ export function Settings(): JSX.Element {
     setTimeout(() => setState('idle'), 4000)
   }
   async function runRemove(
-    provider: 'soundcloud' | 'yandex',
+    provider: 'soundcloud' | 'yandex' | 'spotify',
     setState: (v: 'idle' | 'busy' | string) => void
   ): Promise<void> {
     setState('busy')
@@ -69,7 +91,7 @@ export function Settings(): JSX.Element {
   // Export current local likes for one provider out to its service. Counts only
   // that provider's successes from the combined result.
   async function runExport(
-    provider: 'soundcloud' | 'yandex',
+    provider: 'soundcloud' | 'yandex' | 'spotify',
     setState: (v: 'idle' | 'busy' | string) => void
   ): Promise<void> {
     setState('busy')
@@ -150,6 +172,8 @@ export function Settings(): JSX.Element {
   const setPlayerBarHeight = usePlayer((s) => s.setPlayerBarHeight)
   const uiScale = usePlayer((s) => s.uiScale)
   const setUiScale = usePlayer((s) => s.setUiScale)
+  const windowScaleMode = usePlayer((s) => s.windowScaleMode)
+  const setWindowScaleMode = usePlayer((s) => s.setWindowScaleMode)
   const isPhoneShell = document.documentElement.classList.contains('m')
   const customAccent = usePlayer((s) => s.customAccent)
   const setCustomAccent = usePlayer((s) => s.setCustomAccent)
@@ -165,6 +189,8 @@ export function Settings(): JSX.Element {
   const setCompact = usePlayer((s) => s.setCompact)
   const autoSource = usePlayer((s) => s.autoSource)
   const setAutoSource = usePlayer((s) => s.setAutoSource)
+  const spotifyStreamSource = usePlayer((s) => s.spotifyStreamSource)
+  const setSpotifyStreamSource = usePlayer((s) => s.setSpotifyStreamSource)
   const showSearchAlbums = usePlayer((s) => s.showSearchAlbums)
   const setShowSearchAlbums = usePlayer((s) => s.setShowSearchAlbums)
   const showSearchPlaylists = usePlayer((s) => s.showSearchPlaylists)
@@ -354,6 +380,35 @@ export function Settings(): JSX.Element {
                 <span className="set-slider-val">{fpsLimit >= 120 ? '∞' : fpsLimit}</span>
               </div>
             </div>
+
+            {!isPhoneShell && typeof window.api?.setAutoWindowScale === 'function' && (
+              <div className="set-row col">
+                <div>
+                  <span className="set-row-title">{t('autoWindowScale')}</span>
+                  <span className="set-row-sub">{t('autoWindowScaleSub')}</span>
+                </div>
+                <div className="mix-toggle">
+                  {(
+                    [
+                      ['auto', t('scaleAuto')],
+                      ['100', '100%'],
+                      ['90', '90%'],
+                      ['85', '85%'],
+                      ['80', '80%'],
+                      ['75', '75%']
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      className={windowScaleMode === mode ? 'active' : ''}
+                      onClick={() => setWindowScaleMode(mode)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Interface scale — phone only. A phone's CSS pixel follows its
                 density bucket, not its physical size, so the same layout reads
@@ -755,14 +810,69 @@ export function Settings(): JSX.Element {
                 </div>
               </>
             ) : (
-              <button
-                className="btn-play sc-signin"
-                disabled={scConnecting}
-                onClick={() => connectSoundCloud()}
-              >
-                <RealSoundCloudIcon size={18} />
-                <span>{scConnecting ? t('connecting') : t('signInSc')}</span>
-              </button>
+              <div className="set-row col">
+                <div className="set-account">
+                  <button
+                    className="btn-play sc-signin"
+                    disabled={scConnecting}
+                    onClick={() => connectSoundCloud()}
+                  >
+                    <RealSoundCloudIcon size={18} />
+                    <span>{scConnecting ? t('connecting') : t('signInSc')}</span>
+                  </button>
+                  {typeof window.api?.scLoginWithToken === 'function' && (
+                    <button
+                      className="sync-btn ghost"
+                      onClick={() => {
+                        setScTokenOpen((v) => !v)
+                        setScTokenErr(false)
+                      }}
+                    >
+                      {t('scViaBrowserBtn')}
+                    </button>
+                  )}
+                </div>
+                {scTokenOpen && (
+                  <div className="set-subrow" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8, marginTop: 8 }}>
+                    <span className="set-row-sub">{t('scBrowserHint')}</span>
+                    <div className="set-account">
+                      <button
+                        className="sync-btn ghost"
+                        onClick={() => void window.api.scOpenBrowserSignin?.()}
+                      >
+                        {t('scOpenBrowser')}
+                      </button>
+                    </div>
+                    <div className="set-account">
+                      <input
+                        className="set-input"
+                        placeholder="OAuth 2-... / oauth_token"
+                        value={scTokenVal}
+                        onChange={(e) => {
+                          setScTokenVal(e.target.value)
+                          setScTokenErr(false)
+                        }}
+                      />
+                      <button
+                        className="sync-btn primary"
+                        disabled={scConnecting || !scTokenVal.trim()}
+                        onClick={async () => {
+                          const ok = await connectSoundCloudWithToken(scTokenVal)
+                          if (ok) {
+                            setScTokenVal('')
+                            setScTokenOpen(false)
+                          } else {
+                            setScTokenErr(true)
+                          }
+                        }}
+                      >
+                        {t('connect')}
+                      </button>
+                    </div>
+                    {scTokenErr && <span className="set-row-sub" style={{ color: '#ff6b81' }}>{t('tokenBad')}</span>}
+                  </div>
+                )}
+              </div>
             )}
           </section>
 
@@ -817,8 +927,138 @@ export function Settings(): JSX.Element {
             <div className="set-hint">{t('ymPlusHint')}</div>
           </section>
 
+          {/* YouTube Music (background web player & optional sign-in) */}
+          {(typeof window.api?.ytmShowPlayerWindow === 'function' || typeof window.api?.ytmLogin === 'function') && (
+            <section className="set-block">
+              <div className="set-label">{t('ytmAccount')}</div>
+              <div className="set-account">
+                {typeof window.api?.ytmShowPlayerWindow === 'function' && (
+                  <button
+                    className="sync-btn ghost"
+                    onClick={() => void window.api.ytmShowPlayerWindow?.()}
+                  >
+                    <RealYouTubeMusicIcon size={16} />
+                    <span>{t('ytmOpenWindow')}</span>
+                  </button>
+                )}
+                {ytmAuth ? (
+                  <>
+                    <span className="sc-chip ym-chip">
+                      {ytmAuth.avatar ? (
+                        <img src={ytmAuth.avatar} alt="" />
+                      ) : (
+                        <RealYouTubeMusicIcon size={20} className="chip-logo" />
+                      )}
+                      <span className="ym-chip-name">{ytmAuth.name}</span>
+                    </span>
+                    <button className="sync-btn ghost" onClick={() => disconnectYouTube()}>
+                      {t('signOut')}
+                    </button>
+                  </>
+                ) : (
+                  typeof window.api?.ytmLogin === 'function' && (
+                    <button
+                      className="btn-play sc-signin"
+                      disabled={ytmConnecting}
+                      onClick={() => connectYouTube()}
+                    >
+                      <RealYouTubeMusicIcon size={18} />
+                      <span>{ytmConnecting ? t('connecting') : t('signInYtm')}</span>
+                    </button>
+                  )
+                )}
+              </div>
+              <div className="set-hint">{t('ytmHint')}</div>
+            </section>
+          )}
+
+          {/* Spotify */}
+          {typeof window.api?.spLogin === 'function' && (
+            <section className="set-block">
+              <div className="set-label">{t('spAccount')}</div>
+              {spAuth ? (
+                <div className="set-account">
+                  <span className="sc-chip ym-chip">
+                    {spAuth.avatar ? (
+                      <img src={spAuth.avatar} alt="" />
+                    ) : (
+                      <RealSpotifyIcon size={20} className="chip-logo" />
+                    )}
+                    <span className="ym-chip-name">{spAuth.name}</span>
+                  </span>
+                  <button className="sync-btn ghost" onClick={() => disconnectSpotify()}>
+                    {t('signOut')}
+                  </button>
+                  <button
+                    className="sync-btn ghost"
+                    disabled={spImport === 'busy'}
+                    onClick={() => runImport(importSpotifyLikes, setSpImport)}
+                  >
+                    {importLabel(spImport)}
+                  </button>
+                  <button
+                    className="sync-btn ghost"
+                    disabled={spRemove === 'busy'}
+                    onClick={() => runRemove('spotify', setSpRemove)}
+                  >
+                    {removeLabel(spRemove)}
+                  </button>
+                  <button
+                    className="sync-btn ghost"
+                    disabled={spExport !== 'idle'}
+                    onClick={() => runExport('spotify', setSpExport)}
+                  >
+                    {exportLabel(spExport)}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  className="btn-play sp-signin"
+                  disabled={spConnecting}
+                  onClick={() => connectSpotify()}
+                >
+                  <RealSpotifyIcon size={18} />
+                  <span>{spConnecting ? t('connecting') : t('signInSp')}</span>
+                </button>
+              )}
+              <div className="set-hint">{t('spHint')}</div>
+              <div className="set-row" style={{ marginTop: 12 }}>
+                <div>
+                  <span className="set-row-title">{t('spStreamSourceTitle')}</span>
+                  <span className="set-row-sub">{t('spStreamSourceSub')}</span>
+                </div>
+                <div className="mix-toggle">
+                  {(
+                    [
+                      ...(typeof window.api?.spWebPlayTrack === 'function'
+                        ? ([['spotify', 'Spotify']] as const)
+                        : ([] as const)),
+                      ['auto', t('spStreamAuto')],
+                      ['yandex', t('spStreamYm')],
+                      ['soundcloud', 'SC'],
+                      ['youtube', 'YT']
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      className={spotifyStreamSource === val ? 'active' : ''}
+                      onClick={() => setSpotifyStreamSource(val)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {spotifyStreamSource === 'yandex' && !ymAuth && (
+                <div className="alt-warn" style={{ marginTop: 6 }}>
+                  {t('altYandexPreviewWarn')}
+                </div>
+              )}
+            </section>
+          )}
+
           {/* Likes sync — only meaningful when a service is connected */}
-          {(scAuth || ymAuth) && (
+          {(scAuth || ymAuth || spAuth) && (
             <section className="set-block">
               <div className="set-label">{t('mirrorLikes')}</div>
               <div className="set-row">

@@ -246,14 +246,62 @@ export function stripArtistFromTitle(title: string, artist: string): string {
   return res
 }
 
-export function computeLetterMatchScore(
+export function splitArtists(raw: string): string[] {
+  if (!raw) return []
+  const normalized = raw
+    .replace(/\s+(?:feat\.?|ft\.?|featuring|with|prod\.?\s*by)\s*:?\s*/gi, ',')
+    .replace(/\s+[x×]\s+/gi, ',')
+    .replace(/[,&/|;]+/g, ',')
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const part of normalized.split(',')) {
+    const t = part.trim()
+    const n = normalizeLetters(t)
+    if (n && !seen.has(n)) {
+      seen.add(n)
+      out.push(t)
+    }
+  }
+  return out
+}
+
+function dedupeArtistList(list: string[]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const raw of list) {
+    const t = (raw || '').trim()
+    const n = normalizeLetters(t)
+    if (n && !seen.has(n)) {
+      seen.add(n)
+      out.push(t)
+    }
+  }
+  return out
+}
+
+function singleArtistSimilarity(a: string, b: string): number {
+  const normA = normalizeLetters(a)
+  const normB = normalizeLetters(b)
+  if (!normA || !normB) return 0
+  if (normA === normB) return 1
+  if (normA.length >= 3 && normB.length >= 3) {
+    if (normA.includes(normB) || normB.includes(normA)) {
+      const minLen = Math.min(normA.length, normB.length)
+      const maxLen = Math.max(normA.length, normB.length)
+      return Math.max(0.85, minLen / maxLen)
+    }
+  }
+  return bigramDice(normA, normB)
+}
+
+export function evaluateMatch(
   targetTitle: string,
   targetArtist: string,
   candTitle: string,
   candArtist: string,
   targetDuration?: number,
   candDuration?: number
-): number {
+): { score: number; titleScore: number; artistScore: number; artistMatched: boolean } {
   const strippedCandTitle = stripArtistFromTitle(candTitle, candArtist || targetArtist)
   const cleaned = cleanTitle(targetTitle)
   const candCleaned = cleanTitle(strippedCandTitle)
@@ -263,33 +311,31 @@ export function computeLetterMatchScore(
   const titleScoreStripped = letterSimilarity(cleaned.coreTitle, strippedCandTitle)
   const titleScore = Math.max(titleScoreCore, titleScoreRaw, titleScoreStripped)
 
-  const targetArtists = [targetArtist, ...cleaned.featArtists].filter(Boolean)
-  const candArtists = [candArtist, ...candCleaned.featArtists].filter(Boolean)
+  const targetArtists = dedupeArtistList([...splitArtists(targetArtist), ...cleaned.featArtists])
+  const candArtists = dedupeArtistList([...splitArtists(candArtist), ...candCleaned.featArtists])
 
   let artistScore = 0
+  let artistMatched = false
   if (targetArtists.length === 0) {
     artistScore = 0.8
-  } else {
-    const normCandArtistAll = normalizeLetters(candArtists.join(' '))
-    let mainArtistMatched = false
-    for (const tArtist of targetArtists) {
-      const normT = normalizeLetters(tArtist)
-      if (!normT) continue
-      if (normCandArtistAll.includes(normT) || letterSimilarity(tArtist, candArtist) >= 0.7) {
-        mainArtistMatched = true
-        break
+    artistMatched = true
+  } else if (candArtists.length > 0) {
+    let matchedCount = 0
+    let bestSim = 0
+    for (const tA of targetArtists) {
+      let bestForTarget = 0
+      for (const cA of candArtists) {
+        const sim = singleArtistSimilarity(tA, cA)
+        if (sim > bestForTarget) bestForTarget = sim
       }
+      if (bestForTarget > bestSim) bestSim = bestForTarget
+      if (bestForTarget >= 0.78) matchedCount++
     }
-    if (mainArtistMatched) {
-      artistScore = 0.9
-      if (cleaned.featArtists.length > 0) {
-        const featMatches = cleaned.featArtists.some((fa) =>
-          normCandArtistAll.includes(normalizeLetters(fa))
-        )
-        if (featMatches) artistScore = 1.0
-      }
+    if (matchedCount > 0) {
+      artistMatched = true
+      artistScore = Math.min(1, 0.86 + Math.min(matchedCount - 1, 2) * 0.07)
     } else {
-      artistScore = letterSimilarity(targetArtist, candArtist)
+      artistScore = bestSim * 0.5
     }
   }
 
@@ -301,7 +347,23 @@ export function computeLetterMatchScore(
     else if (diff > 45) durationBonus = -0.15
   }
 
-  return Math.min(1, Math.max(0, titleScore * 0.65 + artistScore * 0.35 + durationBonus))
+  return {
+    score: Math.min(1, Math.max(0, titleScore * 0.62 + artistScore * 0.38 + durationBonus)),
+    titleScore,
+    artistScore,
+    artistMatched
+  }
+}
+
+export function computeLetterMatchScore(
+  targetTitle: string,
+  targetArtist: string,
+  candTitle: string,
+  candArtist: string,
+  targetDuration?: number,
+  candDuration?: number
+): number {
+  return evaluateMatch(targetTitle, targetArtist, candTitle, candArtist, targetDuration, candDuration).score
 }
 
 // --- Genius plain-text fallback (scrape) --------------------------------------
@@ -400,7 +462,7 @@ export async function searchLyricsCandidates(
         if (tScore < 0.45) continue
         score = tScore
       } else {
-        score = computeLetterMatchScore(
+        const ev = evaluateMatch(
           title,
           rawArtist,
           it.trackName || '',
@@ -408,7 +470,8 @@ export async function searchLyricsCandidates(
           durationSec,
           it.duration
         )
-        if (score < 0.45) continue
+        if (!ev.artistMatched || ev.titleScore < 0.52 || ev.score < 0.55) continue
+        score = ev.score
       }
 
       candidatesMap.set(it.id, {

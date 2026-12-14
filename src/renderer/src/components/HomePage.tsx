@@ -15,6 +15,8 @@ import type { Track } from '@shared/types'
 import type { Source } from '../store'
 import { MixBadge } from './ProviderBadge'
 import { HomeBento } from './HomeBento'
+import { HorizontalStrip } from './HorizontalStrip'
+import { handleCoverError } from '../cover'
 
 function greeting(): string {
   const h = new Date().getHours()
@@ -28,7 +30,7 @@ function Card({ track, onClick }: { track: Track; onClick: () => void }): JSX.El
   return (
     <button className="home-card" onClick={onClick} title={`${track.title} — ${track.artist || ''}`}>
       <div className="home-card-art">
-        {track.artwork ? <img src={track.artwork} alt="" /> : <span>♫</span>}
+        {track.artwork ? <img key={track.artwork} src={track.artwork} alt="" onError={(e) => handleCoverError(e, track)} /> : <span>♫</span>}
       </div>
       <span className="home-card-title">{track.title}</span>
       <span className="home-card-sub">{track.artist || 'Unknown artist'}</span>
@@ -63,8 +65,7 @@ export function HomePage(): JSX.Element {
   // overridable — an explicit "on" in Settings (lp.homeMixes === '1') pins it
   // visible for everyone. Re-reads on every render (cheap), and toggling/connecting
   // both trigger a re-render via store state, so it stays in sync.
-  const mixesPinnedOn = localStorage.getItem('lp.homeMixes') === '1'
-  const mixesVisible = showHomeMixes && (scAuth != null || mixesPinnedOn)
+  const mixesVisible = showHomeMixes && (mixes.length > 0 || scAuth != null || mixesLoading)
   const myWave = usePlayer((s) => s.myWave)
   const playMyWave = usePlayer((s) => s.playMyWave)
   const offlineCount = usePlayer((s) => s.offlineIds.length)
@@ -80,7 +81,7 @@ export function HomePage(): JSX.Element {
   // markup). Orthogonal to skin — works under both oldgen and nextgen.
   if (visual === 'universal') return <HomeBento />
 
-  const jumpBack = recentlyPlayed.slice(0, 8)
+  const jumpBack = recentlyPlayed.slice(0, 10)
 
   const quick: { key: Source; label: string; sub: string; Icon: typeof HeartIcon }[] = [
     {
@@ -181,60 +182,63 @@ export function HomePage(): JSX.Element {
       )}
 
       {mixesVisible && (
-      <div className="home-section">
-        <div className="home-h2-row">
-          <h2 className="home-h2">{t('yourMixes')}</h2>
-          <span className="home-h2-sub">
-            {scAuth ? (mixesReal ? t('realMixes') : t('fromScLikes')) : t('refreshedDaily')}
-          </span>
-          {scAuth ? (
-            <div className="sc-account">
-              <div className="mix-toggle">
-                <button
-                  className={mixSource === 'sc' ? 'active' : ''}
-                  onClick={() => setMixSource('sc')}
-                >
-                  SoundCloud
-                </button>
-                <button
-                  className={mixSource === 'generated' ? 'active' : ''}
-                  onClick={() => setMixSource('generated')}
-                >
-                  Generated
-                </button>
-              </div>
-              <span className="sc-chip" title={`Connected as ${scAuth.name}`}>
-                {scAuth.avatar && <img src={scAuth.avatar} alt="" />}
-                {scAuth.name}
+        <HorizontalStrip
+          title={t('yourMixes')}
+          className="mix-grid"
+          itemCount={mixes.length}
+          headerExtra={
+            <>
+              <span className="home-h2-sub">
+                {scAuth ? (mixesReal ? t('realMixes') : t('fromScLikes')) : t('refreshedDaily')}
               </span>
-              <button
-                className={`mix-refresh ${mixesLoading ? 'spinning' : ''}`}
-                title="Refresh mixes"
-                disabled={mixesLoading}
-                onClick={() => generateMixes(true)}
-              >
-                <RefreshIcon size={15} />
-              </button>
-              <button className="sc-signout" onClick={() => disconnectSoundCloud()}>
-                {t('signOut')}
-              </button>
-            </div>
-          ) : (
-            <button
-              className={`mix-refresh ${mixesLoading ? 'spinning' : ''}`}
-              title="Refresh mixes"
-              disabled={mixesLoading}
-              onClick={() => generateMixes(true)}
-            >
-              <RefreshIcon size={15} />
-            </button>
-          )}
-        </div>
-
-        <div className="mix-grid">
+              {scAuth ? (
+                <div className="sc-account">
+                  <div className="mix-toggle">
+                    <button
+                      className={mixSource === 'sc' ? 'active' : ''}
+                      onClick={() => setMixSource('sc')}
+                    >
+                      SoundCloud
+                    </button>
+                    <button
+                      className={mixSource === 'generated' ? 'active' : ''}
+                      onClick={() => setMixSource('generated')}
+                    >
+                      Generated
+                    </button>
+                  </div>
+                  <span className="sc-chip" title={`Connected as ${scAuth.name}`}>
+                    {scAuth.avatar && <img src={scAuth.avatar} alt="" />}
+                    {scAuth.name}
+                  </span>
+                  <button
+                    className={`mix-refresh ${mixesLoading ? 'spinning' : ''}`}
+                    title="Refresh mixes"
+                    disabled={mixesLoading}
+                    onClick={() => generateMixes(true)}
+                  >
+                    <RefreshIcon size={15} />
+                  </button>
+                  <button className="sc-signout" onClick={() => disconnectSoundCloud()}>
+                    {t('signOut')}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  className={`mix-refresh ${mixesLoading ? 'spinning' : ''}`}
+                  title="Refresh mixes"
+                  disabled={mixesLoading}
+                  onClick={() => generateMixes(true)}
+                >
+                  <RefreshIcon size={15} />
+                </button>
+              )}
+            </>
+          }
+        >
           {mixes.length === 0 && mixesLoading
             ? [0, 1, 2, 3, 4].map((i) => <div key={i} className="mix-card skeleton" />)
-            : mixes.map((mix) => (
+            : mixes.slice(0, 10).map((mix) => (
                 <button
                   key={mix.id}
                   className="mix-card"
@@ -242,7 +246,7 @@ export function HomePage(): JSX.Element {
                   title={mix.title}
                 >
                   <div className="mix-art">
-                    {mix.cover ? <img src={mix.cover} alt="" /> : <span>♪</span>}
+                    {mix.cover ? <img key={mix.cover} src={mix.cover} alt="" onError={(e) => handleCoverError(e)} /> : <span>♪</span>}
                     <MixBadge real={mixesReal} />
                   </div>
                   <span className="home-card-title">{mix.title}</span>
@@ -269,19 +273,15 @@ export function HomePage(): JSX.Element {
               </button>
             </div>
           )}
-        </div>
-      </div>
+        </HorizontalStrip>
       )}
 
       {jumpBack.length > 0 && (
-        <div className="home-section">
-          <h2 className="home-h2">{t('jumpBackIn')}</h2>
-          <div className="home-grid">
-            {jumpBack.map((tr, i) => (
-              <Card key={`${tr.id}-${i}`} track={tr} onClick={() => playQueue(recentlyPlayed, i)} />
-            ))}
-          </div>
-        </div>
+        <HorizontalStrip title={t('jumpBackIn')} className="home-grid" itemCount={jumpBack.length}>
+          {jumpBack.map((tr, i) => (
+            <Card key={`${tr.id}-${i}`} track={tr} onClick={() => playQueue(recentlyPlayed, i)} />
+          ))}
+        </HorizontalStrip>
       )}
 
       {playlists.length > 0 && (

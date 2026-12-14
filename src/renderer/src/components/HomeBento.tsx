@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { usePlayer } from '../store'
 import { useT } from '../i18n'
 import { formatTotal } from '../util'
-import { useCover } from '../cover'
+import { useCover, handleCoverError } from '../cover'
 import {
   HeartIcon,
   ClockIcon,
@@ -18,6 +18,7 @@ import {
 import type { Track } from '@shared/types'
 import type { Source } from '../store'
 import { MixBadge } from './ProviderBadge'
+import { HorizontalStrip } from './HorizontalStrip'
 
 function greeting(t: ReturnType<typeof useT>): string {
   const h = new Date().getHours()
@@ -72,8 +73,7 @@ export function HomeBento(): JSX.Element {
 
   const t = useT()
 
-  const mixesPinnedOn = localStorage.getItem('lp.homeMixes') === '1'
-  const mixesVisible = showHomeMixes && (scAuth != null || mixesPinnedOn)
+  const mixesVisible = showHomeMixes && (mixes.length > 0 || scAuth != null || mixesLoading)
 
   const likesCount = useMemo(
     () => new Set([...likes, ...scLikes].map((x) => x.id)).size,
@@ -101,7 +101,7 @@ export function HomeBento(): JSX.Element {
     return { topArtist: top, topArtistArt: artCover }
   }, [recentlyPlayed])
 
-  const jumpBack = recentlyPlayed.slice(0, 6)
+  const jumpBack = recentlyPlayed.slice(0, 10)
 
   // Representative cover per section — a strongly-blurred backdrop so each tile
   // carries the mood of what's inside it (heavier blur than the now-playing
@@ -266,17 +266,15 @@ export function HomeBento(): JSX.Element {
           </div>
         </button>
 
-        {/* Mixes — native Default cards. The bento's own card markup could not
-            be made to truncate reliably, so mixes / jump-back / playlists reuse
-            the proven .mix-grid / .home-grid + .home-card* from styles.css.
-            Wrapped in a full-width bento cell (.pg-native) so they slot into the
-            grid; the other tiles above stay custom. */}
+        {/* Mixes — priority single horizontal strip above Jump back in. */}
         {mixesVisible && mixes.length > 0 && (
           <div className="pg-native">
-            <div className="home-section">
-              <div className="home-h2-row">
-                <h2 className="home-h2">{t('yourMixes')}</h2>
-                {scAuth && (
+            <HorizontalStrip
+              title={t('yourMixes')}
+              className="mix-grid"
+              itemCount={Math.min(10, mixes.length)}
+              headerExtra={
+                scAuth ? (
                   <>
                     <div className="mix-toggle">
                       <button
@@ -301,54 +299,56 @@ export function HomeBento(): JSX.Element {
                       <RefreshIcon size={15} />
                     </button>
                   </>
-                )}
-              </div>
-              <div className="mix-grid">
-                {/* Nine, not six: SoundCloud hands us ten personal mixes, and the
-                    phone lays these out three to a row (portrait.css §8) — so nine
-                    is three full rows instead of two plus a widow. */}
-                {mixes.slice(0, 9).map((mix) => (
+                ) : (
                   <button
-                    key={mix.id}
-                    className="mix-card"
-                    onClick={() => openMix(mix)}
-                    title={mix.title}
+                    className={`mix-refresh ${mixesLoading ? 'spinning' : ''}`}
+                    title="Refresh mixes"
+                    disabled={mixesLoading}
+                    onClick={() => generateMixes(true)}
                   >
-                    <div className="mix-art">
-                      {mix.cover ? <img src={mix.cover} alt="" /> : <span>♪</span>}
-                      <MixBadge real={mixesReal} />
-                    </div>
-                    <span className="home-card-title">{mix.title}</span>
-                    <span className="home-card-sub">{mix.subtitle}</span>
+                    <RefreshIcon size={15} />
                   </button>
-                ))}
-              </div>
-            </div>
+                )
+              }
+            >
+              {mixes.slice(0, 10).map((mix) => (
+                <button
+                  key={mix.id}
+                  className="mix-card"
+                  onClick={() => openMix(mix)}
+                  title={mix.title}
+                >
+                  <div className="mix-art">
+                    {mix.cover ? <img key={mix.cover} src={mix.cover} alt="" onError={(e) => handleCoverError(e)} /> : <span>♪</span>}
+                    <MixBadge real={mixesReal} />
+                  </div>
+                  <span className="home-card-title">{mix.title}</span>
+                  <span className="home-card-sub">{mix.subtitle}</span>
+                </button>
+              ))}
+            </HorizontalStrip>
           </div>
         )}
 
-        {/* Jump back in — native Default cards. */}
+        {/* Jump back in — single horizontal strip of up to 10 recent tracks. */}
         {jumpBack.length > 0 && (
           <div className="pg-native">
-            <div className="home-section">
-              <h2 className="home-h2">{t('jumpBackIn')}</h2>
-              <div className="home-grid">
-                {jumpBack.map((tr: Track, i) => (
-                  <button
-                    key={`${tr.id}-${i}`}
-                    className="home-card"
-                    onClick={() => playQueue(recentlyPlayed, i)}
-                    title={`${tr.title} — ${tr.artist || ''}`}
-                  >
-                    <div className="home-card-art">
-                      {tr.artwork ? <img src={tr.artwork} alt="" /> : <span>♫</span>}
-                    </div>
-                    <span className="home-card-title">{tr.title}</span>
-                    <span className="home-card-sub">{tr.artist || t('listen')}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
+            <HorizontalStrip title={t('jumpBackIn')} className="home-grid" itemCount={jumpBack.length}>
+              {jumpBack.map((tr: Track, i) => (
+                <button
+                  key={`${tr.id}-${i}`}
+                  className="home-card"
+                  onClick={() => playQueue(recentlyPlayed, i)}
+                  title={`${tr.title} — ${tr.artist || ''}`}
+                >
+                  <div className="home-card-art">
+                    {tr.artwork ? <img key={tr.artwork} src={tr.artwork} alt="" onError={(e) => handleCoverError(e, tr)} /> : <span>♫</span>}
+                  </div>
+                  <span className="home-card-title">{tr.title}</span>
+                  <span className="home-card-sub">{tr.artist || t('listen')}</span>
+                </button>
+              ))}
+            </HorizontalStrip>
           </div>
         )}
 

@@ -15,7 +15,7 @@
 
 import type { Track } from '@shared/types'
 
-export type RadioScope = 'all' | 'soundcloud' | 'yandex'
+export type RadioScope = 'all' | 'soundcloud' | 'yandex' | 'youtube'
 /** Which slice of the likes to build from — or a hand-picked set. */
 export type RadioSeedMode = 'last10' | 'last50' | 'all' | 'manual'
 
@@ -47,7 +47,7 @@ export function parseRadioConfig(raw: string | null): RadioConfig | null {
         ? v.seedMode
         : 'last50'
     const scope: RadioScope =
-      v.scope === 'soundcloud' || v.scope === 'yandex' ? v.scope : 'all'
+      v.scope === 'soundcloud' || v.scope === 'yandex' || v.scope === 'youtube' ? v.scope : 'all'
     return {
       seedMode,
       scope,
@@ -91,7 +91,13 @@ export function resolveSeeds(cfg: RadioConfig, likes: Track[]): Track[] {
 /** Does this track's service match the chosen scope? Local files never do. */
 export function inScope(track: Track, scope: RadioScope): boolean {
   if (track.providerId === 'local') return false
-  if (scope === 'all') return track.providerId === 'soundcloud' || track.providerId === 'yandex'
+  if (scope === 'all') {
+    return (
+      track.providerId === 'soundcloud' ||
+      track.providerId === 'yandex' ||
+      track.providerId === 'youtube'
+    )
+  }
   return track.providerId === scope
 }
 
@@ -134,6 +140,8 @@ interface RadioApi {
   scUserTracks?: (userId: string) => Promise<Track[]>
   ymTrackWave?: (trackId: string) => Promise<{ tracks: Track[] }>
   ymArtistWave?: (artistId: string) => Promise<{ tracks: Track[] }>
+  ytmRelated?: (videoId: string) => Promise<Track[]>
+  ytmArtistRadio?: (artistId: string) => Promise<Track[]>
 }
 
 /**
@@ -182,6 +190,16 @@ export async function gatherCandidates(
           if (api.ymTrackWave) {
             const wave = await api.ymTrackWave(bare)
             return wave?.tracks ?? []
+          }
+        }
+        if (seed.providerId === 'youtube') {
+          const bare = String(seed.uri || seed.id).replace(/^yt:/, '')
+          if (Math.random() < 0.4 && seed.artistId && api.ytmArtistRadio) {
+            const tracks = await api.ytmArtistRadio(seed.artistId)
+            if (tracks.length) return tracks
+          }
+          if (api.ytmRelated) {
+            return await api.ytmRelated(bare)
           }
         }
       } catch {

@@ -6,7 +6,7 @@ export interface PlaybackCallbacks {
   onDuration: (sec: number) => void
   onPlayingChange: (playing: boolean) => void
   onEnded: () => void
-  onError: (message: string) => void
+  onError: (message: string, unavailable?: boolean) => void
 }
 
 /**

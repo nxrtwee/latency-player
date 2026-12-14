@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { usePlayer } from '../store'
 import { useT } from '../i18n'
 import { DEFAULT_RADIO_CONFIG, type RadioScope, type RadioSeedMode } from '../radio'
-import { CloseIcon, RadioIcon, SoundCloudIcon, YandexMusicIcon } from './Icons'
+import { CloseIcon, RadioIcon, SoundCloudIcon, YandexMusicIcon, YouTubeMusicIcon } from './Icons'
 import { useCover } from '../cover'
 import type { Track } from '@shared/types'
 
@@ -94,7 +94,8 @@ export function RadioSetup(): JSX.Element {
   const scopeOptions: { key: RadioScope; label: string; icon?: JSX.Element }[] = [
     { key: 'all', label: t('radioSourceAll'), icon: <RadioIcon size={15} /> },
     { key: 'soundcloud', label: 'SoundCloud', icon: <SoundCloudIcon size={15} /> },
-    { key: 'yandex', label: t('yandexMusic'), icon: <YandexMusicIcon size={15} /> }
+    { key: 'yandex', label: t('yandexMusic'), icon: <YandexMusicIcon size={15} /> },
+    { key: 'youtube', label: 'YouTube Music', icon: <YouTubeMusicIcon size={15} /> }
   ]
 
   return (

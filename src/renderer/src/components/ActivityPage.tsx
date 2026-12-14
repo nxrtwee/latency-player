@@ -14,11 +14,15 @@ export function ActivityPage(): JSX.Element {
   const stats = useMemo(() => {
     const artistCount = new Map<string, number>()
     let sc = 0
+    let ym = 0
+    let yt = 0
     let local = 0
     for (const t of recentlyPlayed) {
       const a = t.artist || 'Unknown artist'
       artistCount.set(a, (artistCount.get(a) ?? 0) + 1)
       if (t.providerId === 'soundcloud') sc++
+      else if (t.providerId === 'yandex') ym++
+      else if (t.providerId === 'youtube') yt++
       else local++
     }
     let topArtist = '—'
@@ -29,7 +33,7 @@ export function ActivityPage(): JSX.Element {
         topArtist = a
       }
     }
-    return { topArtist, sc, local }
+    return { topArtist, sc, ym, yt, local }
   }, [recentlyPlayed])
 
   const now = Date.now()
@@ -77,7 +81,8 @@ export function ActivityPage(): JSX.Element {
       <div className="act-split">
         <span>
           {t('sourcesLabel')}: <strong>{stats.local}</strong> {t('local')} ·{' '}
-          <strong>{stats.sc}</strong> SoundCloud
+          <strong>{stats.sc}</strong> SoundCloud · <strong>{stats.ym}</strong> {t('yandexMusic')} ·{' '}
+          <strong>{stats.yt}</strong> YouTube Music
         </span>
       </div>
 

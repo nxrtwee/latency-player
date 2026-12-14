@@ -74,3 +74,41 @@ export async function setAll(tracks: Track[]): Promise<Track[]> {
   await persist()
   return likes
 }
+
+/** Update metadata / linked replacement source on an existing liked track. */
+export async function updateTrack(track: Track): Promise<Track[]> {
+  let changed = false
+  likes = likes.map((t) => {
+    if (t.id !== track.id) return t
+    changed = true
+    const next: Track = { ...t }
+    if (track.unavailable) next.unavailable = true
+    else delete next.unavailable
+    if (track.altSource) next.altSource = track.altSource
+    else delete next.altSource
+    return next
+  })
+  if (changed) await persist()
+  return likes
+}
+
+/** Refresh `unavailable` flags on existing likes using freshly imported tracks. */
+export async function refreshAvailability(fresh: Track[]): Promise<Track[]> {
+  const byId = new Map(fresh.map((t) => [t.id, t]))
+  let changed = false
+  likes = likes.map((t) => {
+    const f = byId.get(t.id)
+    if (!f) return t
+    const nextUnavail = f.unavailable ? true : undefined
+    if (t.unavailable !== nextUnavail) {
+      changed = true
+      const copy = { ...t }
+      if (nextUnavail) copy.unavailable = true
+      else delete copy.unavailable
+      return copy
+    }
+    return t
+  })
+  if (changed) await persist()
+  return likes
+}
