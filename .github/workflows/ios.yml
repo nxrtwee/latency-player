@@ -14,8 +14,8 @@ on:
 
 jobs:
   build-ipa:
-    # macos-15 ships Xcode 16.x, required by Capacitor 8.
-    runs-on: macos-15
+    # macos-15-intel ships Xcode 16.x (required by Capacitor 8) without arm64 queue delays.
+    runs-on: macos-15-intel
     timeout-minutes: 40
 
     steps:
