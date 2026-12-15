@@ -63,7 +63,9 @@
       "executableName": "latency",
       "artifactName": "${productName}-${version}-${arch}.${ext}",
       "desktop": {
-        "StartupWMClass": "latency"
+        "entry": {
+          "StartupWMClass": "latency"
+        }
       }
     }
   },
