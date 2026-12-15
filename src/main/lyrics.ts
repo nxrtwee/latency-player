@@ -2,6 +2,7 @@ import { promises as fs } from 'fs'
 import { join } from 'path'
 import { createHash } from 'crypto'
 import { BrowserWindow, app, net, session } from 'electron'
+import { foreignFetch as fetch } from './routing'
 
 // Lyrics come from LRCLIB (lrclib.net) — free, no key, and crucially returns
 // time-synced LRC when available, so we don't have to do forced alignment.

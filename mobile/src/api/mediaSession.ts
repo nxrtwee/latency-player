@@ -12,6 +12,14 @@
 //   • Browser (dev): the W3C Media Session API (navigator.mediaSession) works
 //     in Chrome for OS media overlay.
 import { usePlayer } from '@renderer/store'
+import {
+  getCachedTrackCoverFallback,
+  isSpotifyCdnDegraded,
+  isSpotifyCdnUrl,
+  lookupTrackCoverFallback,
+  markSpotifyCdnDegraded,
+  probeSpotifyCdn
+} from '@renderer/cover'
 import { toFileUri } from './capfs'
 import { offlineArtFileForUri, offlineArtForUri } from './offline'
 
@@ -84,6 +92,32 @@ function installNativeIOS(): void {
     } catch { /* bridge not installed yet — will work on next track change */ }
   }
 
+  // Listen for native artwork failures (e.g. Spotify CDN blocked/timed out) and
+  // immediately replace with Yandex fallback artwork on the iOS lock screen.
+  const pushYandexArtworkFallback = (track: ReturnType<typeof get>['queue'][number]): void => {
+    if (typeof window.api?.resolveCoverFallback !== 'function') return
+    const targetId = track.id
+    void lookupTrackCoverFallback(track).then((ymUrl) => {
+      if (!ymUrl) return
+      const cur = get().queue[get().currentIndex]
+      if (!cur || cur.id !== targetId) return
+      sendToNative({ action: 'setArtwork', trackId: targetId, artwork: ymUrl })
+    })
+  }
+
+  const prevChain = (window as unknown as { __nativeAudioEvent?: (evt: Record<string, unknown>) => void }).__nativeAudioEvent
+  ;(window as unknown as { __nativeAudioEvent: (evt: Record<string, unknown>) => void }).__nativeAudioEvent = (evt) => {
+    if (prevChain) prevChain(evt)
+    if (evt._event === 'artworkFailed') {
+      const url = typeof evt.url === 'string' ? evt.url : ''
+      if (isSpotifyCdnUrl(url)) markSpotifyCdnDegraded()
+      const current = get().queue[get().currentIndex]
+      if (current && (current.providerId === 'spotify' || isSpotifyCdnUrl(url))) {
+        pushYandexArtworkFallback(current)
+      }
+    }
+  }
+
   let lastTrackId = ''
   let lastPlaying: boolean | null = null
   let lastPosWhole = -1
@@ -96,15 +130,32 @@ function installNativeIOS(): void {
     if (track.id !== lastTrackId) {
       lastTrackId = track.id
       lastLiked = liked
-      const art = offlineArtFileForUri(track.uri) || track.artwork
+      const custom = s.customCovers[track.id]
+      const offlineArt = offlineArtFileForUri(track.uri)
+      const cachedYandex =
+        !custom && !offlineArt && track.providerId === 'spotify' && isSpotifyCdnDegraded()
+          ? getCachedTrackCoverFallback(track)
+          : undefined
+      const art = custom || offlineArt || cachedYandex || track.artwork
       sendToNative({
         action: 'setMetadata',
+        trackId: track.id,
         title: track.title,
         artist: track.artist || 'Latency',
         artwork: art || undefined,
         duration: s.durationSec || track.durationSec || 0,
-        liked
+        liked,
+        explicit: Boolean(track.explicit)
       })
+      if (!custom && !offlineArt && !cachedYandex && track.providerId === 'spotify' && isSpotifyCdnUrl(art)) {
+        if (isSpotifyCdnDegraded()) {
+          pushYandexArtworkFallback(track)
+        } else {
+          void probeSpotifyCdn().then((ok) => {
+            if (!ok) pushYandexArtworkFallback(track)
+          })
+        }
+      }
       lastPlaying = null // force a playback-state push for the new track
       lastPosWhole = Math.floor(s.positionSec)
       lastDuration = s.durationSec || track.durationSec || 0
@@ -162,22 +213,38 @@ function installAndroid(ms: NativeMediaSession): void {
       lastLiked = null
       return
     }
-    const liked = s.likes.some((x) => x.id === track.id) || s.scLikes.some((x) => x.id === track.id)
+    const liked = s.likedIds.has(track.id)
     if (track.id !== lastTrackId) {
       lastTrackId = track.id
       lastLiked = liked
-      // Native code draws this notification, so a locally cached cover has to be
-      // handed over as file:// — the local-server URL the WebView uses is
-      // unreachable from outside it (see capfs.toFileUri). A downloaded track
-      // carries that form in `track.artwork` too, hence the second conversion.
+      const custom = s.customCovers[track.id]
       const local = offlineArtFileForUri(track.uri)
-      const art = local || (track.artwork ? toFileUri(track.artwork) : null)
+      const cachedYandex =
+        !custom && !local && track.providerId === 'spotify' && isSpotifyCdnDegraded()
+          ? getCachedTrackCoverFallback(track)
+          : undefined
+      const art = custom || local || cachedYandex || (track.artwork ? toFileUri(track.artwork) : null)
       void ms.setMetadata({
         title: track.title,
-        artist: track.artist || 'SoundCloud',
+        artist: track.artist || 'Latency',
         album: 'Latency',
         artwork: art ? [{ src: art, sizes: '512x512', type: 'image/jpeg' }] : []
       })
+      if (!custom && !local && !cachedYandex && track.providerId === 'spotify' && isSpotifyCdnUrl(art || undefined)) {
+        const targetId = track.id
+        void probeSpotifyCdn().then(async (ok) => {
+          if (ok) return
+          const ymUrl = await lookupTrackCoverFallback(track)
+          const cur = get().queue[get().currentIndex]
+          if (!ymUrl || !cur || cur.id !== targetId) return
+          void ms.setMetadata({
+            title: cur.title,
+            artist: cur.artist || 'Latency',
+            album: 'Latency',
+            artwork: [{ src: ymUrl, sizes: '1000x1000', type: 'image/jpeg' }]
+          })
+        })
+      }
       void (ms as unknown as { setLiked?: (o: { liked: boolean }) => Promise<void> }).setLiked?.({ liked })
     } else if (liked !== lastLiked) {
       lastLiked = liked

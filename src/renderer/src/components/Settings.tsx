@@ -259,6 +259,53 @@ export function Settings(): JSX.Element {
     void window.api.discordSetConfig(enabled, appId)
   }
 
+  // Smart routing config (desktop Electron proxy/Yandex bypass) + copyable split-tunnel domains.
+  const hasRouting = typeof window.api?.getRoutingConfig === 'function'
+  const [yandexDirect, setYandexDirect] = useState(true)
+  const [foreignProxy, setForeignProxy] = useState('')
+  const [routingSaved, setRoutingSaved] = useState(false)
+  const [domainsCopied, setDomainsCopied] = useState(false)
+  useEffect(() => {
+    window.api
+      .getRoutingConfig?.()
+      .then((c) => {
+        setYandexDirect(c.yandexDirectRouting)
+        setForeignProxy(c.foreignProxy)
+      })
+      .catch(() => {})
+  }, [])
+
+  function saveRouting(nextDirect: boolean, nextProxy: string): void {
+    setYandexDirect(nextDirect)
+    setForeignProxy(nextProxy)
+    void window.api
+      .setRoutingConfig?.({ yandexDirectRouting: nextDirect, foreignProxy: nextProxy })
+      .then((res) => {
+        setYandexDirect(res.yandexDirectRouting)
+        setForeignProxy(res.foreignProxy)
+        setRoutingSaved(true)
+        setTimeout(() => setRoutingSaved(false), 1800)
+      })
+      .catch(() => {})
+  }
+
+  function copySplitDomains(): void {
+    const domains = [
+      'api.music.yandex.net',
+      'music.yandex.net',
+      'music.yandex.ru',
+      'avatars.yandex.net',
+      'storage.yandex.net',
+      'oauth.yandex.ru',
+      'passport.yandex.ru',
+      '*.yandex.net',
+      '*.yandex.ru'
+    ].join('\n')
+    void navigator.clipboard?.writeText(domains).catch(() => {})
+    setDomainsCopied(true)
+    setTimeout(() => setDomainsCopied(false), 1800)
+  }
+
   // Offline cache size/count (refreshed on open).
   const offlineCount = usePlayer((s) => s.offlineIds.length)
   const loadOffline = usePlayer((s) => s.loadOffline)
@@ -1178,6 +1225,62 @@ export function Settings(): JSX.Element {
               )}
             </section>
           )}
+
+          {/* Smart traffic routing — desktop proxy bypass + TUN split-tunnel helper */}
+          <section className="set-block">
+            <div className="set-label">{t('smartRoutingTitle')}</div>
+            {hasRouting && (
+              <>
+                <div className="set-row">
+                  <div>
+                    <span className="set-row-title">{t('yandexDirectTitle')}</span>
+                    <span className="set-row-sub">{t('yandexDirectSub')}</span>
+                  </div>
+                  <Toggle
+                    checked={yandexDirect}
+                    onChange={(v) => saveRouting(v, foreignProxy)}
+                  />
+                </div>
+                <div className="set-row col">
+                  <div>
+                    <span className="set-row-title">{t('foreignProxyTitle')}</span>
+                    <span className="set-row-sub">{t('foreignProxySub')}</span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, width: '100%', flexWrap: 'wrap' }}>
+                    <input
+                      className="set-input"
+                      style={{ flex: '1 1 220px' }}
+                      placeholder="socks5://127.0.0.1:10808"
+                      value={foreignProxy}
+                      onChange={(e) => setForeignProxy(e.target.value)}
+                    />
+                    <button
+                      className="sync-btn primary"
+                      onClick={() => saveRouting(yandexDirect, foreignProxy)}
+                    >
+                      {routingSaved ? t('routingSaved') : t('routingApply')}
+                    </button>
+                    {foreignProxy && (
+                      <button
+                        className="sync-btn ghost"
+                        onClick={() => saveRouting(yandexDirect, '')}
+                      >
+                        {t('routingReset')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+            <div className="set-row col">
+              <span className="set-row-sub">{t('routingTunNote')}</span>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <button className="sync-btn ghost" onClick={copySplitDomains}>
+                  {domainsCopied ? t('copiedYandexDomains') : t('copyYandexDomains')}
+                </button>
+              </div>
+            </div>
+          </section>
 
           {/* Hotkeys — desktop only (global shortcuts + mouse side-buttons). */}
           {typeof window.api?.setGlobalHotkeys === 'function' && (

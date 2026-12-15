@@ -7,6 +7,13 @@
 // need a native WKWebView token capture and land in a later step.
 
 import type { Album, Artist, Track } from '@shared/types'
+import {
+  hydrateAuthBackup,
+  readCachedMe,
+  readStoredToken,
+  saveCachedMe,
+  saveStoredToken
+} from './authCache'
 
 const API = 'https://api-v2.soundcloud.com'
 const CID_KEY = 'lp.m.sc.clientId'
@@ -463,15 +470,18 @@ export async function resolveStream(transcodingUrl: string): Promise<string> {
 // mobile the user pastes it (auto-capture needs a native WKWebView — ios-notes).
 // Same gray-area stance; the token is stored only locally.
 
-const TOKEN_KEY = 'lp.m.sc.token'
-let oauthToken: string | null = (() => {
-  try {
-    return localStorage.getItem(TOKEN_KEY)
-  } catch {
-    return null
-  }
-})()
+let oauthToken: string | null = readStoredToken('sc')
 let myUserId: number | null = null
+let lastAuthRejected = false
+
+export async function ensureHydrated(): Promise<void> {
+  await hydrateAuthBackup()
+  if (!oauthToken) oauthToken = readStoredToken('sc')
+}
+
+export function wasAuthRejected(): boolean {
+  return lastAuthRejected
+}
 
 export function setToken(token: string): void {
   let cleaned = token ? token.replace(/^OAuth\s+/i, '').trim() : ''
@@ -487,12 +497,8 @@ export function setToken(token: string): void {
   }
   oauthToken = cleaned || null
   myUserId = null
-  try {
-    if (oauthToken) localStorage.setItem(TOKEN_KEY, oauthToken)
-    else localStorage.removeItem(TOKEN_KEY)
-  } catch {
-    /* non-fatal */
-  }
+  lastAuthRejected = false
+  saveStoredToken('sc', oauthToken)
 }
 export function logout(): void {
   setToken('')
@@ -504,8 +510,14 @@ function authHeaders(): Record<string, string> {
   return oauthToken ? { Authorization: `OAuth ${oauthToken}` } : {}
 }
 
-export async function getMe(): Promise<Artist | null> {
+export async function getMe(liveOnly = false): Promise<Artist | null> {
+  await ensureHydrated()
   if (!oauthToken) return null
+  lastAuthRejected = false
+  const fallback = (): Artist | null =>
+    liveOnly
+      ? readCachedMe('sc')
+      : readCachedMe('sc') || { id: 'sc:me', name: 'SoundCloud', provider: 'soundcloud' }
   try {
     let id = await getClientId()
     let res = await scFetch(`${API}/me?client_id=${id}`, authHeaders())
@@ -514,15 +526,22 @@ export async function getMe(): Promise<Artist | null> {
         id = await getClientId(true)
         res = await scFetch(`${API}/me?client_id=${id}`, authHeaders())
       } catch {
-        /* retry failed */
+        return fallback()
       }
     }
-    if (!res.ok) return null
+    if (res.status === 401 || res.status === 403) {
+      lastAuthRejected = true
+      setToken('')
+      return null
+    }
+    if (!res.ok) return fallback()
     const u = (await res.json()) as ScUser
     myUserId = u.id
-    return toArtist(u)
+    const artist = toArtist(u)
+    saveCachedMe('sc', artist)
+    return artist
   } catch {
-    return null
+    return fallback()
   }
 }
 

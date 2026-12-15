@@ -261,6 +261,13 @@ const api = {
   windowIsMaximized: (): Promise<boolean> => ipcRenderer.invoke('window:isMaximized'),
   setAutoWindowScale: (mode: 'auto' | '100' | '90' | '85' | '80' | '75'): Promise<void> =>
     ipcRenderer.invoke('window:setAutoScale', mode),
+  getRoutingConfig: (): Promise<{ yandexDirectRouting: boolean; foreignProxy: string }> =>
+    ipcRenderer.invoke('routing:getConfig'),
+  setRoutingConfig: (patch: {
+    yandexDirectRouting?: boolean
+    foreignProxy?: string
+  }): Promise<{ yandexDirectRouting: boolean; foreignProxy: string }> =>
+    ipcRenderer.invoke('routing:setConfig', patch),
   pickBackground: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickImage'),
   pickVideo: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickVideo'),
   // Text-file transport for the likes sync file. `saveJsonFile` resolves to the

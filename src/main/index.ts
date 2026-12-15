@@ -16,6 +16,7 @@ import * as discord from './discord'
 import * as nowplaying from './nowplaying'
 import * as offline from './offline'
 import * as crossSource from './crossSource'
+import * as routing from './routing'
 import type { CoverFallbackRequest, SpotifyStreamSource, Track } from '../shared/types'
 
 // Branding: display name is "Latency", but pin userData to a stable path so the
@@ -229,7 +230,11 @@ function registerMediaProtocol(): void {
       target = pathToFileURL(rawPath).toString()
       fetchHeaders = request.headers
     }
-    const res = await net.fetch(target, { headers: fetchHeaders })
+    const cfg = routing.readRoutingConfig()
+    const res =
+      cfg.yandexDirectRouting && routing.isYandexUrl(target)
+        ? await globalThis.fetch(target, { headers: fetchHeaders })
+        : await net.fetch(target, { headers: fetchHeaders })
     const headers = new Headers(res.headers)
     headers.set('Access-Control-Allow-Origin', '*')
     headers.set('Access-Control-Expose-Headers', '*')
@@ -478,6 +483,19 @@ function registerIpc(): void {
   ipcMain.handle('settings:setHardwareAcceleration', (_e, enable: boolean) => {
     writePrefs({ hwAccel: enable })
   })
+  ipcMain.handle('routing:getConfig', () => routing.readRoutingConfig())
+  ipcMain.handle(
+    'routing:setConfig',
+    async (_e, patch: Partial<routing.RoutingConfig>): Promise<routing.RoutingConfig> => {
+      const prev = routing.readRoutingConfig()
+      const next = routing.writeRoutingConfig(patch)
+      await routing.applyElectronProxyRouting()
+      if (prev.foreignProxy !== next.foreignProxy || prev.yandexDirectRouting !== next.yandexDirectRouting) {
+        spPlayer.dispose()
+      }
+      return next
+    }
+  )
   ipcMain.handle('app:relaunch', () => {
     app.relaunch()
     app.exit(0)
@@ -642,6 +660,7 @@ function registerIpc(): void {
 }
 
 app.whenReady().then(async () => {
+  await routing.applyElectronProxyRouting()
   registerMediaProtocol()
   registerIpc()
   await library.loadState()

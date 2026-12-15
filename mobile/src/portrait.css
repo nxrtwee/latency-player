@@ -2513,11 +2513,34 @@ html.m .t-alt-badge {
 }
 
 /* Unavailable track manual replacement modal */
+html.m .modal-backdrop.alt-backdrop {
+  align-items: center;
+  justify-content: center;
+  padding: calc(var(--m-safe-top) + 12px) 12px calc(var(--m-safe-pad) + 12px);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
 html.m .alt-modal {
   width: min(94vw, 520px);
-  max-height: 82vh;
+  height: auto;
+  max-height: min(84vh, calc(100% - 8px));
+  margin: auto;
   padding: 14px;
   border-radius: 18px;
+  border: 1px solid var(--border-2);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+  overflow: hidden;
+}
+html.m .alt-modal-head,
+html.m .alt-sources,
+html.m .alt-warn,
+html.m .alt-search-form {
+  flex-shrink: 0;
+}
+html.m .alt-results {
+  flex: 1 1 auto;
+  min-height: 120px;
+  max-height: none;
 }
 html.m .alt-modal-head {
   gap: 10px;

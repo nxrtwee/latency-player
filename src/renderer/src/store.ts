@@ -5,6 +5,13 @@ import { getProvider } from './providers/registry'
 import { setSpotifyStreamMode } from './providers/spotify'
 import { getTrackArtists } from './artists'
 import {
+  coverOf,
+  isSpotifyCdnDegraded,
+  isSpotifyCdnUrl,
+  lookupTrackCoverFallback,
+  probeSpotifyCdn
+} from './cover'
+import {
   clearAllPreloadedLyricsCache,
   fetchAndCacheArtist,
   getCachedArtistById,
@@ -777,11 +784,12 @@ export const usePlayer = create<PlayerState>((set, get) => {
     return !!(cap?.isNativePlatform?.() && cap.getPlatform?.() === 'ios')
   }
 
+  let lastSmtcFallbackTrackId = ''
   function updateMediaSession(): void {
     if (osMediaSessionOwnedByNative()) return
     if (!('mediaSession' in navigator)) return
     try {
-      const { queue, currentIndex, isPlaying, positionSec, durationSec } = get()
+      const { queue, currentIndex, isPlaying, positionSec, durationSec, customCovers } = get()
       const ms = navigator.mediaSession
       const track = currentIndex >= 0 ? queue[currentIndex] : undefined
       if (!track) {
@@ -789,13 +797,33 @@ export const usePlayer = create<PlayerState>((set, get) => {
         ms.playbackState = 'none'
         return
       }
+      const art = coverOf(track, customCovers) || track.artwork
       ms.metadata = new MediaMetadata({
         title: track.title,
         artist: track.artist || '',
         album: track.album || '',
         // http(s) covers and local data: URLs both work for SMTC artwork.
-        artwork: track.artwork ? [{ src: track.artwork, sizes: '512x512' }] : []
+        artwork: art ? [{ src: art, sizes: '512x512' }] : []
       })
+      if (
+        track.providerId === 'spotify' &&
+        !customCovers[track.id] &&
+        isSpotifyCdnUrl(art) &&
+        lastSmtcFallbackTrackId !== track.id
+      ) {
+        lastSmtcFallbackTrackId = track.id
+        const targetId = track.id
+        const triggerFallback = (): void => {
+          void lookupTrackCoverFallback(track).then((ymUrl) => {
+            if (!ymUrl) return
+            const cur = get().queue[get().currentIndex]
+            if (!cur || cur.id !== targetId) return
+            updateMediaSession()
+          })
+        }
+        if (isSpotifyCdnDegraded()) triggerFallback()
+        else void probeSpotifyCdn().then((ok) => { if (!ok) triggerFallback() })
+      }
       ms.playbackState = isPlaying ? 'playing' : 'paused'
       if (durationSec > 0 && Number.isFinite(durationSec)) {
         try {

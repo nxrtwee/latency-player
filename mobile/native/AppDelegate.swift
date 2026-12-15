@@ -1040,7 +1040,9 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
     }
 
     private var currentDuration: Double = 0
+    private var currentTrackId: String = ""
     private var currentTrackLiked: Bool = false
+    private var currentTrackExplicit: Bool = false
     private var currentArtworkUrl: String = ""
     private var artworkGeneration: Int = 0
     private let artworkCache = NSCache<NSString, UIImage>()
@@ -1140,11 +1142,18 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
                 players[handleId]?.currentDuration = dur
             }
             setMetadata(
+                trackId: body["trackId"] as? String,
                 title: body["title"] as? String ?? "",
                 artist: body["artist"] as? String ?? "",
                 artwork: body["artwork"] as? String,
                 duration: (body["duration"] as? NSNumber)?.doubleValue,
-                liked: body["liked"] as? Bool
+                liked: body["liked"] as? Bool,
+                explicit: body["explicit"] as? Bool
+            )
+        case "setArtwork":
+            setArtwork(
+                artwork: body["artwork"] as? String,
+                trackId: body["trackId"] as? String
             )
         case "setLiked":
             if let liked = body["liked"] as? Bool {
@@ -1300,7 +1309,58 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = i
     }
 
-    private func setMetadata(title: String, artist: String, artwork: String?, duration: Double?, liked: Bool?) {
+    private func loadRemoteArtwork(_ artKey: String, gen: Int, notifyFailure: Bool) {
+        guard !artKey.isEmpty, let artURL = URL(string: artKey) else { return }
+        let isSpotifyCdn = artKey.contains("scdn.co") || artKey.contains("spotifycdn.com")
+        var req = URLRequest(
+            url: artURL,
+            cachePolicy: .returnCacheDataElseLoad,
+            timeoutInterval: isSpotifyCdn ? 4.0 : 12.0
+        )
+        req.setValue(NativeAudioBridge.browserUA, forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, _ in
+            guard let self = self else { return }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+            if status < 400, let data = data, let img = UIImage(data: data) {
+                self.artworkCache.setObject(img, forKey: artKey as NSString)
+                DispatchQueue.main.async {
+                    guard gen == self.artworkGeneration else { return }
+                    self.applyArtworkImage(img)
+                }
+                return
+            }
+            if notifyFailure {
+                DispatchQueue.main.async {
+                    guard gen == self.artworkGeneration else { return }
+                    self.sendEvent("artworkFailed", data: ["url": artKey, "trackId": self.currentTrackId])
+                }
+            }
+        }.resume()
+    }
+
+    private func setArtwork(artwork: String?, trackId: String?) {
+        if let tid = trackId, !tid.isEmpty, !currentTrackId.isEmpty, tid != currentTrackId {
+            return
+        }
+        let artKey = (artwork ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !artKey.isEmpty else { return }
+        currentArtworkUrl = artKey
+        artworkGeneration += 1
+        let gen = artworkGeneration
+        if let cached = artworkCache.object(forKey: artKey as NSString) {
+            applyArtworkImage(cached)
+            return
+        }
+        if let directImg = loadLocalOrDataArtwork(artKey) {
+            artworkCache.setObject(directImg, forKey: artKey as NSString)
+            applyArtworkImage(directImg)
+            return
+        }
+        loadRemoteArtwork(artKey, gen: gen, notifyFailure: false)
+    }
+
+    private func setMetadata(trackId: String?, title: String, artist: String, artwork: String?, duration: Double?, liked: Bool?, explicit: Bool?) {
+        if let tid = trackId { currentTrackId = tid }
         if let d = duration, d.isFinite, d > 0 { currentDuration = d } else { currentDuration = 0 }
 
         let cc = MPRemoteCommandCenter.shared()
@@ -1311,11 +1371,15 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
                 cc.likeCommand.isActive = liked
             }
         }
+        if let explicit = explicit {
+            currentTrackExplicit = explicit
+        }
 
         var info: [String: Any] = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
         info[MPMediaItemPropertyTitle] = title
         info[MPMediaItemPropertyArtist] = artist
         info[MPMediaItemPropertyAlbumTitle] = "Latency"
+        info[MPMediaItemPropertyIsExplicit] = NSNumber(value: currentTrackExplicit)
         if currentDuration > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = currentDuration
         } else {
@@ -1347,21 +1411,7 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
         }
 
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-
-        if !artKey.isEmpty, let artURL = URL(string: artKey) {
-            var req = URLRequest(url: artURL, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 12)
-            req.setValue(NativeAudioBridge.browserUA, forHTTPHeaderField: "User-Agent")
-            URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
-                guard let self = self,
-                      let data = data,
-                      let img = UIImage(data: data) else { return }
-                self.artworkCache.setObject(img, forKey: artKey as NSString)
-                DispatchQueue.main.async {
-                    guard gen == self.artworkGeneration else { return }
-                    self.applyArtworkImage(img)
-                }
-            }.resume()
-        }
+        loadRemoteArtwork(artKey, gen: gen, notifyFailure: true)
     }
 
     private func updateNowPlayingProgress(position: Double?, playing: Bool, duration: Double?) {

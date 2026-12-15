@@ -115,7 +115,7 @@ export function UnavailableTrackModal(): JSX.Element | null {
   }
 
   return (
-    <div className="modal-backdrop" onMouseDown={() => openAltSourcePicker(null)}>
+    <div className="modal-backdrop alt-backdrop" onMouseDown={() => openAltSourcePicker(null)}>
       <div className="modal alt-modal" onMouseDown={(e) => e.stopPropagation()}>
         <div className="alt-modal-head">
           <div className="alt-orig">

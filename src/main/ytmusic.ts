@@ -7,6 +7,7 @@ import { SabrStream } from 'googlevideo/sabr-stream'
 import { EnabledTrackTypes, buildSabrFormat } from 'googlevideo/utils'
 import type { FormatStream } from 'googlevideo/shared-types'
 import type { Album, Artist, Track } from '../shared/types'
+import { foreignFetch as fetch } from './routing'
 
 // YouTube Music InnerTube backend — browse/search/radio via music.youtube.com
 // plus optional Google/YTM session auth (`persist:ytmauth`) and 3-tier audio stream
@@ -1148,7 +1149,8 @@ async function getInnertube(playerId?: string): Promise<Innertube> {
     cache: new UniversalCache(false),
     generate_session_locally: true,
     player_id: playerId,
-    cookie: auth.cookieHeader || undefined
+    cookie: auth.cookieHeader || undefined,
+    fetch: fetch as unknown as typeof globalThis.fetch
   })
   if (!playerId) cachedInnertube = yt
   return yt

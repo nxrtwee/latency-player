@@ -230,16 +230,21 @@ const api = {
   // (real mixes, your likes).
   scSetToken: (token: string): void => sc.setToken(token),
   scLogin: async (): Promise<Artist | null> => {
+    await sc.ensureHydrated()
     if (sc.isAuthed()) {
-      const known = await sc.getMe()
+      const known = await sc.getMe(true)
       if (known) return known
-      sc.setToken('') // stored token went stale — fall through and re-ask
+      if (!sc.wasAuthRejected()) {
+        // Offline / VPN off: keep stored token intact instead of wiping it.
+        return sc.getMe(false)
+      }
+      sc.setToken('') // token genuinely expired/rejected — re-authenticate
     }
     if (hasNativeAuth()) {
       let verifiedUser: Artist | null = null
       const res = await openNativeAuth('soundcloud', async (token) => {
         sc.setToken(token)
-        const me = await sc.getMe()
+        const me = await sc.getMe(true)
         if (me) {
           verifiedUser = me
           return true
@@ -252,7 +257,7 @@ const api = {
     }
     const accepted = await requestToken('sc', async (raw) => {
       sc.setToken(raw)
-      if (await sc.getMe()) return true
+      if (await sc.getMe(true)) return true
       sc.setToken('') // keep isAuthed() honest after a bad paste
       return false
     })
@@ -260,7 +265,10 @@ const api = {
   },
   scLogout: async (): Promise<void> => sc.logout(),
   scMe: (): Promise<Artist | null> => sc.getMe(),
-  scIsAuthed: async (): Promise<boolean> => sc.isAuthed(),
+  scIsAuthed: async (): Promise<boolean> => {
+    await sc.ensureHydrated()
+    return sc.isAuthed()
+  },
   // Reachability probe (desktop smart-availability). On mobile both backends go
   // through CapacitorHttp / the dev proxy, so assume reachable.
   scReachable: async (): Promise<boolean> => true,
@@ -344,16 +352,21 @@ const api = {
   // sheet's "open sign-in page" link produces).
   ymSetToken: (token: string): void => ym.setToken(token),
   ymLogin: async (): Promise<Artist | null> => {
+    await ym.ensureHydrated()
     if (ym.isAuthed()) {
-      const known = await ym.getMe()
+      const known = await ym.getMe(true)
       if (known) return known
+      if (!ym.wasAuthRejected()) {
+        // Offline / VPN blocking Yandex: keep token instead of wiping it.
+        return ym.getMe(false)
+      }
       ym.setToken('')
     }
     if (hasNativeAuth()) {
       let verifiedUser: Artist | null = null
       const res = await openNativeAuth('yandex', async (token) => {
         ym.setToken(token)
-        const me = await ym.getMe()
+        const me = await ym.getMe(true)
         if (me) {
           verifiedUser = me
           return true
@@ -366,7 +379,7 @@ const api = {
     }
     const accepted = await requestToken('ym', async (raw) => {
       ym.setToken(raw)
-      if (await ym.getMe()) return true
+      if (await ym.getMe(true)) return true
       ym.setToken('')
       return false
     })
@@ -374,7 +387,10 @@ const api = {
   },
   ymLogout: async (): Promise<void> => ym.logout(),
   ymMe: (): Promise<Artist | null> => ym.getMe(),
-  ymIsAuthed: async (): Promise<boolean> => ym.isAuthed(),
+  ymIsAuthed: async (): Promise<boolean> => {
+    await ym.ensureHydrated()
+    return ym.isAuthed()
+  },
   ymReachable: async (): Promise<boolean> => true,
   ymMyLikes: (): Promise<Track[]> => ym.getMyLikes(),
   // Mirror a like/unlike back to the Yandex account (authorized POST, no bot
@@ -548,6 +564,8 @@ type DesktopOnly =
   | 'setGlobalHotkeys' // Hotkeys block (Settings) + App.tsx's global listener
   | 'onHotkeyTrigger'
   | 'setAutoWindowScale' // Desktop proportional window scaling (Electron zoomFactor)
+  | 'getRoutingConfig' // Desktop Chromium/Electron proxy + Yandex bypass rules
+  | 'setRoutingConfig'
   | 'scLoginWithToken'
   | 'scOpenBrowserSignin'
   | 'ytmLogin'

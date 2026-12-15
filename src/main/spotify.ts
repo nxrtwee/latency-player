@@ -1,5 +1,6 @@
 import { BrowserWindow, session } from 'electron'
 import type { Album, Artist, Track } from '../shared/types'
+import { foreignFetch as fetch } from './routing'
 
 export const SP_PARTITION = 'persist:spauth'
 const SP_LOGIN_URL = 'https://accounts.spotify.com/en/login?continue=https%3A%2F%2Fopen.spotify.com%2F'

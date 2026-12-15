@@ -2,6 +2,7 @@ import { promises as fs } from 'fs'
 import { join } from 'path'
 import { app, BrowserWindow, shell } from 'electron'
 import type { Album, Artist, Track } from '../shared/types'
+import { foreignFetch as fetch } from './routing'
 
 // SoundCloud has no open API registration anymore, so we discover the public
 // web player's client_id (the same one the website uses). Network lives in the

@@ -815,7 +815,33 @@ const dict: Record<string, { en: string; ru: string }> = {
   spTokenHint: {
     en: 'Paste your sp_dc cookie from open.spotify.com (DevTools → Application → Cookies → sp_dc).',
     ru: 'Вставьте значение cookie sp_dc с сайта open.spotify.com (DevTools → Application → Cookies → sp_dc).'
-  }
+  },
+  smartRoutingTitle: { en: 'Smart traffic routing', ru: 'Умная маршрутизация трафика' },
+  yandexDirectTitle: {
+    en: 'Bypass proxy for Yandex Music (direct IP)',
+    ru: 'Обход прокси-VPN для Яндекс Музыки (напрямую)'
+  },
+  yandexDirectSub: {
+    en: 'Automatically bypasses system/app HTTP or SOCKS5 proxies for all Yandex domains so Spotify/SC/YT go through VPN while Yandex connects with your clean direct IP.',
+    ru: 'Автоматически пускает домены Яндекса мимо системного или встроенного прокси — Spotify/SC/YouTube идут через VPN, а Яндекс открывается напрямую с чистого IP.'
+  },
+  foreignProxyTitle: {
+    en: 'Proxy for Spotify / SoundCloud / YouTube',
+    ru: 'Локальный прокси для Spotify / SC / YouTube'
+  },
+  foreignProxySub: {
+    en: 'Optional: turn off global TUN VPN and point only foreign services at a local proxy (e.g. socks5://127.0.0.1:10808 or http://127.0.0.1:2080) while Yandex stays direct.',
+    ru: 'Опционально: выключите глобальный TUN VPN и укажите локальный прокси только для зарубежных сервисов (например socks5://127.0.0.1:10808) — Яндекс останется напрямую.'
+  },
+  routingApply: { en: 'Apply', ru: 'Применить' },
+  routingReset: { en: 'Reset', ru: 'Сбросить' },
+  routingSaved: { en: 'Saved', ru: 'Применено' },
+  routingTunNote: {
+    en: 'Note: if your VPN uses a full system TUN tunnel (WireGuard / Amnezia / iOS / Android VPN), OS routing sends all sockets into the tunnel — add Yandex domains to your VPN app’s Split Tunneling (bypass/direct) list:',
+    ru: 'Важно: если ваш VPN работает в режиме системного TUN-туннеля (WireGuard / Amnezia / iOS / Android VPN), ОС перехватывает весь трафик на уровне ядра — добавьте домены Яндекса в исключения (Split Tunneling) самого VPN:'
+  },
+  copyYandexDomains: { en: 'Copy Yandex domains', ru: 'Скопировать домены Яндекса' },
+  copiedYandexDomains: { en: 'Copied!', ru: 'Скопировано!' }
 }
 
 export function t(key: string, lang: Lang): string {

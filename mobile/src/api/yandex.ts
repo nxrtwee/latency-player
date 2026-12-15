@@ -17,6 +17,13 @@
 // strictly what the user's subscription entitles them to — no DRM stripping.
 
 import type { Album, Artist, Track } from '@shared/types'
+import {
+  hydrateAuthBackup,
+  readCachedMe,
+  readStoredToken,
+  saveCachedMe,
+  saveStoredToken
+} from './authCache'
 import { md5 } from './md5'
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
@@ -27,16 +34,18 @@ const OAUTH_CLIENT_ID = '23cabbbdc6cd418abb4b39c32c41195d'
 export const OAUTH_URL = `https://oauth.yandex.ru/authorize?response_type=token&client_id=${OAUTH_CLIENT_ID}`
 const SIGN_SALT = 'XGRlBW9FXlekgbPrRHuSiA'
 
-const TOKEN_KEY = 'lp.m.ym.token'
-
-let oauthToken: string | null = (() => {
-  try {
-    return localStorage.getItem(TOKEN_KEY)
-  } catch {
-    return null
-  }
-})()
+let oauthToken: string | null = readStoredToken('ym')
 let myUid: number | null = null
+let lastAuthRejected = false
+
+export async function ensureHydrated(): Promise<void> {
+  await hydrateAuthBackup()
+  if (!oauthToken) oauthToken = readStoredToken('ym')
+}
+
+export function wasAuthRejected(): boolean {
+  return lastAuthRejected
+}
 
 /** Headers for API calls — adds the user's OAuth token when signed in. */
 function apiHeaders(extra?: Record<string, string>): Record<string, string> {
@@ -117,12 +126,8 @@ export function setToken(raw: string): void {
     oauthToken = token || null
   }
   myUid = null
-  try {
-    if (oauthToken) localStorage.setItem(TOKEN_KEY, oauthToken)
-    else localStorage.removeItem(TOKEN_KEY)
-  } catch {
-    /* non-fatal */
-  }
+  lastAuthRejected = false
+  saveStoredToken('ym', oauthToken)
 }
 
 export function logout(): void {
@@ -448,11 +453,22 @@ export async function getPlaylistTracks(playlistId: string): Promise<Track[]> {
 
 // ---------------- Auth ----------------
 
-export async function getMe(): Promise<Artist | null> {
+export async function getMe(liveOnly = false): Promise<Artist | null> {
+  await ensureHydrated()
   if (!oauthToken) return null
+  lastAuthRejected = false
+  const fallback = (): Artist | null =>
+    liveOnly
+      ? readCachedMe('ym')
+      : readCachedMe('ym') || { id: 'ym:me', name: 'Яндекс Музыка', provider: 'yandex' }
   try {
     const res = await ymFetch(`${API}/account/status`)
-    if (!res.ok) return null
+    if (res.status === 401 || res.status === 403) {
+      lastAuthRejected = true
+      setToken('')
+      return null
+    }
+    if (!res.ok) return fallback()
     const data = (await res.json()) as {
       result?: {
         account?: { uid?: number; login?: string; fullName?: string; displayName?: string }
@@ -460,17 +476,19 @@ export async function getMe(): Promise<Artist | null> {
       }
     }
     const acc = data.result?.account
-    if (!acc) return null
+    if (!acc) return fallback()
     if (acc.uid != null) myUid = acc.uid
     const name = acc.displayName || acc.fullName || acc.login || 'Yandex user'
-    return {
+    const user: Artist = {
       id: String(acc.uid ?? name),
       name,
       provider: 'yandex',
       followers: data.result?.plus?.hasPlus ? 1 : 0
     }
+    saveCachedMe('ym', user)
+    return user
   } catch {
-    return null
+    return fallback()
   }
 }
 

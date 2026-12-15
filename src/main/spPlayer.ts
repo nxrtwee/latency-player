@@ -6,6 +6,7 @@ import * as net from 'node:net'
 import { join } from 'node:path'
 import type { MirrorMetadata, SmtcAction } from './ytmPlayer'
 import { SP_PARTITION, isAuthed } from './spotify'
+import { readRoutingConfig, YANDEX_BYPASS_RULES } from './routing'
 
 /** Minimal zero-dependency RFC 6455 loopback client for Electron Node main process. */
 interface CdpSocket {
@@ -566,6 +567,15 @@ async function spawnWidevineBrowser(): Promise<void> {
     /* ignore */
   }
 
+  const routingCfg = readRoutingConfig()
+  const proxyArgs: string[] = []
+  if (routingCfg.foreignProxy) {
+    proxyArgs.push(`--proxy-server=${routingCfg.foreignProxy}`)
+  }
+  if (routingCfg.yandexDirectRouting) {
+    proxyArgs.push(`--proxy-bypass-list=${[...YANDEX_BYPASS_RULES, '<local>'].join(';')}`)
+  }
+
   const proc = spawn(
     exe,
     [
@@ -579,6 +589,7 @@ async function spawnWidevineBrowser(): Promise<void> {
       '--disable-renderer-backgrounding',
       '--disable-features=HardwareMediaKeyHandling,MediaSessionService,GlobalMediaControls',
       '--autoplay-policy=no-user-gesture-required',
+      ...proxyArgs,
       '--headless=new',
       'about:blank'
     ],

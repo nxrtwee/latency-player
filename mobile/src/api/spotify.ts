@@ -1,10 +1,16 @@
 import type { Album, Artist, Track } from '@shared/types'
+import {
+  hydrateAuthBackup,
+  readCachedMe,
+  readStoredToken,
+  saveCachedMe,
+  saveStoredToken
+} from './authCache'
 import { MOBILE_WEB_UA, netFetch } from './net'
 import { hasNativeAuth, openNativeAuth } from './nativeAudio'
 import { requestToken } from './tokenRequest'
 
 const PATHFINDER_URL = 'https://api-partner.spotify.com/pathfinder/v2/query'
-const SP_DC_KEY = 'lp.m.sp_dc'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObj = Record<string, any>
@@ -27,13 +33,7 @@ let totpSecret = ',7/*F("rLJ2oxaKL^f+E1xvP@N'
 let totpVersion = 61
 let totpScraped = false
 
-let spDcCookie: string = (() => {
-  try {
-    return localStorage.getItem(SP_DC_KEY) || ''
-  } catch {
-    return ''
-  }
-})()
+let spDcCookie: string = readStoredToken('sp') || ''
 
 let authHeader = ''
 let clientToken = ''
@@ -42,6 +42,12 @@ let tokenExpiresAt = 0
 let tokenForAuthed = false
 let ctxPromise: Promise<void> | null = null
 let cachedMe: Artist | null | undefined = undefined
+let lastAuthRejected = false
+
+export async function ensureHydrated(): Promise<void> {
+  await hydrateAuthBackup()
+  if (!spDcCookie) spDcCookie = readStoredToken('sp') || ''
+}
 
 function setSpDc(raw: string): void {
   let clean = (raw || '').trim()
@@ -51,15 +57,12 @@ function setSpDc(raw: string): void {
   cachedMe = undefined
   authHeader = ''
   tokenExpiresAt = 0
-  try {
-    if (clean) localStorage.setItem(SP_DC_KEY, clean)
-    else localStorage.removeItem(SP_DC_KEY)
-  } catch {
-    /* ignore */
-  }
+  lastAuthRejected = false
+  saveStoredToken('sp', clean || null)
 }
 
 export async function isAuthed(): Promise<boolean> {
+  await ensureHydrated()
   return spDcCookie.length > 10
 }
 
@@ -578,9 +581,14 @@ export async function albumTracks(albumId: string, kind: 'album' | 'playlist' = 
   return out
 }
 
-export async function me(): Promise<Artist | null> {
+export async function me(liveOnly = false): Promise<Artist | null> {
   if (!(await isAuthed())) return null
-  if (cachedMe !== undefined) return cachedMe
+  if (!liveOnly && cachedMe) return cachedMe
+  lastAuthRejected = false
+  const fallback = (): Artist | null =>
+    liveOnly
+      ? readCachedMe('sp')
+      : readCachedMe('sp') || { id: 'sp:me', name: 'Spotify', provider: 'spotify' }
   try {
     const json = await pathfinder('profileAttributes', {})
     const p = json?.data?.me?.profile
@@ -591,25 +599,37 @@ export async function me(): Promise<Artist | null> {
         provider: 'spotify',
         avatar: pickBestImage(p.avatar?.sources)
       }
+      saveCachedMe('sp', cachedMe)
       return cachedMe
     }
-  } catch {
-    /* ignore */
+    if (json?.data && json.data.me === null) {
+      lastAuthRejected = true
+      setSpDc('')
+      return null
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    if (/\b401\b|\b403\b/.test(msg)) {
+      lastAuthRejected = true
+      setSpDc('')
+      return null
+    }
   }
-  return null
+  return fallback()
 }
 
 export async function login(): Promise<Artist | null> {
   if (await isAuthed()) {
-    const known = await me()
+    const known = await me(true)
     if (known) return known
+    if (!lastAuthRejected) return readCachedMe('sp')
     setSpDc('')
   }
   if (hasNativeAuth()) {
     let verified: Artist | null = null
     await openNativeAuth('spotify', async (token) => {
       setSpDc(token)
-      const user = await me()
+      const user = await me(true)
       if (user) {
         verified = user
         return true
@@ -622,7 +642,7 @@ export async function login(): Promise<Artist | null> {
   let verified: Artist | null = null
   await requestToken('sp', async (raw) => {
     setSpDc(raw)
-    const user = await me()
+    const user = await me(true)
     if (user) {
       verified = user
       return true

@@ -7484,6 +7484,7 @@ html.m .home-strip-nav {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+  flex-shrink: 0;
 }
 .alt-orig {
   display: flex;
@@ -7544,6 +7545,7 @@ html.m .home-strip-nav {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  flex-shrink: 0;
 }
 .alt-src-btn {
   display: inline-flex;
@@ -7575,6 +7577,7 @@ html.m .home-strip-nav {
   border: 1px solid rgba(255, 175, 45, 0.3);
   color: #ffd17a;
   font-size: 12px;
+  flex-shrink: 0;
 }
 .alt-search-form {
   display: flex;
@@ -7584,6 +7587,7 @@ html.m .home-strip-nav {
   border-radius: 12px;
   background: var(--panel-2);
   border: 1px solid var(--border-2);
+  flex-shrink: 0;
 }
 .alt-search-form input {
   flex: 1;
@@ -7595,9 +7599,9 @@ html.m .home-strip-nav {
   outline: none;
 }
 .alt-results {
-  flex: 1;
-  min-height: 180px;
-  max-height: 46vh;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: min(54vh, 460px);
   overflow-y: auto;
   display: flex;
   flex-direction: column;

@@ -31,6 +31,7 @@ import { installNativeLevels } from './api/nativeLevels'
 import { installNativeEq } from './api/nativeEq'
 import { installNativeLeveler } from './api/nativeLeveler'
 import { installStatusBar } from './api/statusBar'
+import { hydrateAuthBackup } from './api/authCache'
 import { applyUiScale } from './uiScale'
 
 /**
@@ -135,11 +136,13 @@ export function MobileApp(): JSX.Element {
     void loadOffline().then(() => {
       if (resumeSession) restoreQueue()
     })
-    void loadYmAuth().then(() => loadMyWave())
-    void loadSpAuth()
-    void Promise.all([loadLikes(), loadScAuth()]).then(() => {
-      void generateMixes()
-      void probeAvailability()
+    void hydrateAuthBackup().then(() => {
+      void loadYmAuth().then(() => loadMyWave())
+      void loadSpAuth()
+      void Promise.all([loadLikes(), loadScAuth()]).then(() => {
+        void generateMixes()
+        void probeAvailability()
+      })
     })
     installMediaSession()
     installResolvePrefetch()
@@ -147,6 +150,23 @@ export function MobileApp(): JSX.Element {
     installNativeEq()
     installNativeLeveler()
     installStatusBar()
+    // Refresh live auth/likes/wave once network connectivity returns or app resumes.
+    let lastRefresh = 0
+    const refreshAuthOnReturn = (): void => {
+      if (document.hidden || Date.now() - lastRefresh < 60_000) return
+      lastRefresh = Date.now()
+      void loadYmAuth().then(() => {
+        if (!usePlayer.getState().myWave) void loadMyWave()
+      })
+      void loadSpAuth()
+      void loadScAuth()
+    }
+    window.addEventListener('online', refreshAuthOnReturn)
+    document.addEventListener('visibilitychange', refreshAuthOnReturn)
+    return () => {
+      window.removeEventListener('online', refreshAuthOnReturn)
+      document.removeEventListener('visibilitychange', refreshAuthOnReturn)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
