@@ -1,7 +1,7 @@
 {
   "name": "latency-player",
-  "version": "1.7.0",
-  "description": "Desktop media player with pluggable playback sources (local, SoundCloud, ...)",
+  "version": "1.8.0",
+  "description": "Cross-platform media player with SoundCloud, Yandex Music, YouTube Music, Spotify and local files",
   "author": "",
   "license": "MIT",
   "main": "./out/main/index.js",
@@ -79,7 +79,7 @@
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^33.2.0",
-    "electron-builder": "^25.1.8",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^2.3.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
