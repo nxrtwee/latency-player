@@ -112,3 +112,17 @@ export async function refreshAvailability(fresh: Track[]): Promise<Track[]> {
   if (changed) await persist()
   return likes
 }
+
+export async function clearAltSources(ids?: Set<string>): Promise<Track[]> {
+  let changed = false
+  likes = likes.map((t) => {
+    if (!t.altSource) return t
+    if (ids && !ids.has(t.id)) return t
+    changed = true
+    const copy = { ...t }
+    delete copy.altSource
+    return copy
+  })
+  if (changed) await persist()
+  return likes
+}

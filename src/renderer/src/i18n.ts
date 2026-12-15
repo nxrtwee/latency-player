@@ -811,6 +811,108 @@ const dict: Record<string, { en: string; ru: string }> = {
   },
   spStreamAuto: { en: 'Auto', ru: 'Авто' },
   spStreamYm: { en: 'Yandex', ru: 'Яндекс' },
+  spConvertTitle: { en: 'Convert Spotify tracks', ru: 'Конвертация треков Spotify' },
+  spConvertSub: {
+    en: 'Automatically link Spotify tracks to another service (and optionally cache offline). Tracks keep their Spotify metadata, cover and likes.',
+    ru: 'Автоматически привязывает треки Spotify к другой площадке (и по желанию скачивает в офлайн). Треки остаются со Spotify-карточкой, обложкой и лайками.'
+  },
+  spConvertScope: { en: 'Source collection', ru: 'Какие треки' },
+  spConvertLikes: { en: 'Spotify likes', ru: 'Любимые Spotify' },
+  spConvertLoadPlaylists: { en: 'Load Spotify playlists', ru: 'Загрузить плейлисты Spotify' },
+  spConvertLoadingPlaylists: { en: 'Loading…', ru: 'Загрузка…' },
+  spConvertTarget: { en: 'Target platform', ru: 'Целевая площадка' },
+  spConvertMode: { en: 'Mode', ru: 'Режим' },
+  spConvertModeLink: { en: 'Link source only', ru: 'Только привязать' },
+  spConvertModeOffline: { en: 'Link + Offline', ru: 'Привязать + офлайн' },
+  spConvertSkipLinked: {
+    en: 'Skip tracks that already have a linked source',
+    ru: 'Пропускать уже привязанные треки'
+  },
+  spConvertCreatePlaylist: {
+    en: 'Create a separate playlist with converted tracks',
+    ru: 'Создать отдельный плейлист со сконвертированными треками'
+  },
+  spConvertPlaylistPlaceholder: { en: 'Converted Spotify', ru: 'Spotify (конверт.)' },
+  spConvertStart: { en: 'Start conversion', ru: 'Запустить конвертацию' },
+  spConvertStop: { en: 'Stop', ru: 'Остановить' },
+  spConvertNoTracks: {
+    en: 'No Spotify tracks in the selected collection.',
+    ru: 'В выбранной коллекции нет треков Spotify.'
+  },
+  spConvertProgress: {
+    en: 'Processed {done}/{total} · Linked: {linked} · Offline: {dl} · Skipped: {skipped}',
+    ru: 'Обработано {done}/{total} · Привязано: {linked} · Офлайн: {dl} · Пропущено: {skipped}'
+  },
+  spConvertPlaylistCreated: {
+    en: 'Playlist created',
+    ru: 'Создан плейлист'
+  },
+  spConvertOpenPlaylist: { en: 'Open', ru: 'Открыть' },
+  spConvertSkippedTitle: {
+    en: 'Could not auto-match {n} track(s) — find manually:',
+    ru: 'Не удалось автоматически найти {n} трек(ов) — можно привязать вручную:'
+  },
+  spConvertFindManual: { en: 'Find manually', ru: 'Найти вручную' },
+  spImportLinkTitle: {
+    en: 'Import public Spotify playlist by link',
+    ru: 'Импорт публичного плейлиста Spotify по ссылке'
+  },
+  spImportLinkSub: {
+    en: 'Paste a Spotify playlist URL (open.spotify.com/playlist/...) to copy its name, cover and tracks into Latency for conversion.',
+    ru: 'Вставьте ссылку на публичный плейлист Spotify — он сохранится с тем же названием, обложкой и треками, и его сразу можно будет конвертировать.'
+  },
+  spImportLinkBtn: { en: 'Import by link', ru: 'По ссылке' },
+  spImportLinkPlaceholder: {
+    en: 'https://open.spotify.com/playlist/...',
+    ru: 'https://open.spotify.com/playlist/...'
+  },
+  spImportBtn: { en: 'Import', ru: 'Импортировать' },
+  spImportLinkErr: {
+    en: 'Could not load this playlist (check link or make sure it is public).',
+    ru: 'Не удалось загрузить плейлист (проверьте ссылку и что плейлист публичный).'
+  },
+  spImportLinkOk: {
+    en: 'Imported «{name}» ({n} tracks)',
+    ru: 'Импортирован «{name}» ({n} треков)'
+  },
+  spLinksManageTitle: {
+    en: 'Linked source bindings ({n})',
+    ru: 'Привязки к площадкам ({n})'
+  },
+  spClearScopeLinks: {
+    en: 'Unlink in selected ({n})',
+    ru: 'Снять привязки в выбранном ({n})'
+  },
+  spClearAllLinks: {
+    en: 'Clear all bindings ({n})',
+    ru: 'Очистить все привязки ({n})'
+  },
+  spClearAllConfirm: {
+    en: 'Confirm clear all ({n})',
+    ru: 'Подтвердить очистку всех ({n})'
+  },
+  spShowLinkedTracks: {
+    en: 'Select tracks ({n})',
+    ru: 'Выбрать треки ({n})'
+  },
+  spHideLinkedTracks: { en: 'Hide list', ru: 'Скрыть список' },
+  spUnlinkSelected: {
+    en: 'Unlink selected ({n})',
+    ru: 'Отвязать выбранные ({n})'
+  },
+  spUnlinkOne: { en: 'Unlink', ru: 'Отвязать' },
+  speedHint: {
+    en: 'Playback speed (LMB: +0.05 · RMB: -0.05 · MMB: 1.00)',
+    ru: 'Скорость (ЛКМ: +0.05 · ПКМ: -0.05 · СКМ: 1.00)'
+  },
+  speedTouchHint: {
+    en: 'Playback speed (tap to adjust)',
+    ru: 'Скорость воспроизведения (нажмите для настройки)'
+  },
+  speedResetHint: {
+    en: 'Reset speed to 1.00',
+    ru: 'Сбросить скорость на 1.00'
+  },
   pasteTokenSp: { en: 'Spotify session cookie', ru: 'Токен сессии Spotify' },
   spTokenHint: {
     en: 'Paste your sp_dc cookie from open.spotify.com (DevTools → Application → Cookies → sp_dc).',

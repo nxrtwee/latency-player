@@ -289,7 +289,12 @@ export async function download(track: Track): Promise<Track | null> {
     let dl: { buf: Buffer; ext: '.mp3' | '.m4a' | '.webm' } | null = null
 
     if (track.altSource) {
-      dl = await resolveDirectBytes(track.altSource)
+      const ymFullOnly = track.altSource.providerId === 'yandex'
+      dl = await resolveDirectBytes(track.altSource, ymFullOnly)
+      if (dl && ymFullOnly) {
+        const ok = await verifyAudioDuration(dl.buf, dl.ext, track.durationSec, true)
+        if (!ok) dl = null
+      }
     } else if (track.providerId === 'spotify') {
       dl = await resolveSpotifyCrossSourceBytes(track)
     } else {

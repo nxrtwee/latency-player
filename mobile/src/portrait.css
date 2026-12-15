@@ -2580,4 +2580,83 @@ html.m .set-row .mix-toggle {
   justify-content: flex-end;
 }
 
+/* Fullscreen cover Speed Up / Slowed pill & touch stepper */
+html.m .fs-speed-wrap {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  z-index: 4;
+}
+html.m .fsplayer-art .fs-speed-pill {
+  position: static;
+  opacity: 1;
+  transform: none;
+  padding: 5px 11px;
+  font-size: 12px;
+  min-height: 30px;
+}
+html.m .fs-speed-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(8, 10, 14, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+html.m .fs-speed-step,
+html.m .fs-speed-val {
+  border: none;
+  background: transparent;
+  color: #fff;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  min-height: 28px;
+  font-variant-numeric: tabular-nums;
+}
+html.m .fs-speed-step {
+  width: 28px;
+  font-size: 16px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.08);
+}
+html.m .fs-speed-step:disabled {
+  opacity: 0.35;
+}
+html.m .fs-speed-val {
+  padding: 0 9px;
+  font-size: 12px;
+  font-weight: 700;
+}
+html.m .fs-speed-val.active {
+  color: var(--accent-2);
+}
+
+/* Spotify batch conversion / public playlist import on 390px screens */
+html.m .sp-conv-box {
+  padding: 10px;
+}
+html.m .sp-conv-import-row {
+  flex-direction: column;
+  align-items: stretch;
+}
+html.m .sp-conv-import-row .set-input {
+  flex: 1 1 auto !important;
+  width: 100%;
+}
+html.m .sp-conv-skipped-row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+html.m .sp-conv-actions button,
+html.m .sp-conv-skipped-row button {
+  min-height: 34px;
+}
+
 

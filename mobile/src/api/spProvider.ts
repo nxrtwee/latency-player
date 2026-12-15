@@ -33,6 +33,7 @@ const spProvider: PlaybackProvider = {
     let normDb = 0
     let fadeVal = 1
     let fadeRamp: number | undefined
+    let speedVal = 1
     let pendingSeek: number | null = null
 
     const attach = (h: PlaybackHandle): void => {
@@ -40,6 +41,7 @@ const spProvider: PlaybackProvider = {
       h.setVolume(vol)
       h.setNormalization(normDb)
       h.setFade(fadeVal, fadeRamp)
+      if (speedVal !== 1) h.setSpeed?.(speedVal)
       if (pendingSeek != null) {
         const s = pendingSeek
         pendingSeek = null
@@ -104,6 +106,10 @@ const spProvider: PlaybackProvider = {
         fadeVal = value
         fadeRamp = rampSec
         inner?.setFade(value, rampSec)
+      },
+      setSpeed(speed: number) {
+        speedVal = speed
+        inner?.setSpeed?.(speed)
       },
       destroy() {
         destroyed = true

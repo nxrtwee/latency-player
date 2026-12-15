@@ -21,6 +21,7 @@ export const youtubeProvider: PlaybackProvider = {
         pause: window.api.ytmWebPause,
         seek: window.api.ytmWebSeek,
         setVolume: window.api.ytmWebSetVolume,
+        setSpeed: window.api.ytmWebSetSpeed,
         stop: window.api.ytmWebStop,
         onEvent: window.api.onYtmPlayerEvent
       },

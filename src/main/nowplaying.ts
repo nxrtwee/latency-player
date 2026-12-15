@@ -16,6 +16,7 @@ export interface NowPlaying {
   positionSec: number
   durationSec: number
   playing: boolean
+  playbackRate?: number
 }
 
 const dir = join(homedir(), '.latency')

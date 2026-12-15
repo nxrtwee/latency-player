@@ -138,6 +138,38 @@ final class LevelerSettings {
     }
 }
 
+// MARK: - Playback speed settings (shared between bridge and audio thread)
+
+final class SpeedSettings {
+    static let shared = SpeedSettings()
+
+    private let lock = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
+    private var speed: Float = 1.0
+
+    private init() { lock.initialize(to: os_unfair_lock()) }
+
+    func tryRead() -> Float? {
+        guard os_unfair_lock_trylock(lock) else { return nil }
+        let val = speed
+        os_unfair_lock_unlock(lock)
+        return val
+    }
+
+    func read() -> Float {
+        os_unfair_lock_lock(lock)
+        let val = speed
+        os_unfair_lock_unlock(lock)
+        return val
+    }
+
+    func update(speed newSpeed: Double) {
+        let clamped = newSpeed.isFinite ? Float(max(0.5, min(2.0, newSpeed))) : 1.0
+        os_unfair_lock_lock(lock)
+        speed = clamped
+        os_unfair_lock_unlock(lock)
+    }
+}
+
 /// The leveling chain, per tap: AGC → compressor → limiter, exactly the stages the
 /// renderer builds out of Web Audio nodes (audio/leveler.ts).
 ///
@@ -505,6 +537,13 @@ final class TapContext {
     // Loudness leveling runs after the EQ on the same buffer (see process).
     private let leveler = Leveler()
 
+    // Varispeed acoustic tone-smoothing (mirrors analyser.ts setSpeedToneSmoothing).
+    private var speedApplied: Float = 1.0
+    private var speedHpCoeffs = (b0: Float(1), b1: Float(0), b2: Float(0), a1: Float(0), a2: Float(0))
+    private var speedShelfCoeffs = (b0: Float(1), b1: Float(0), b2: Float(0), a1: Float(0), a2: Float(0))
+    private var speedHpState: UnsafeMutablePointer<Float>?
+    private var speedShelfState: UnsafeMutablePointer<Float>?
+
     private weak var player: NativePlayer?
 
     init(bridge: NativeAudioBridge?, player: NativePlayer?) {
@@ -543,6 +582,14 @@ final class TapContext {
         eqState = state
         updateCoefficients()
         eqActive = (0..<eqBands).contains { current[$0] != 0 }
+        let hpSt = UnsafeMutablePointer<Float>.allocate(capacity: eqChannels * 4)
+        let shSt = UnsafeMutablePointer<Float>.allocate(capacity: eqChannels * 4)
+        hpSt.initialize(repeating: 0, count: eqChannels * 4)
+        shSt.initialize(repeating: 0, count: eqChannels * 4)
+        speedHpState = hpSt
+        speedShelfState = shSt
+        speedApplied = SpeedSettings.shared.read()
+        updateSpeedToneCoefficients(for: speedApplied)
         leveler.prepare(sampleRate: eqSampleRate, channels: eqChannels)
     }
 
@@ -557,6 +604,8 @@ final class TapContext {
         eqCurrent?.deallocate(); eqCurrent = nil
         eqCoeffs?.deallocate(); eqCoeffs = nil
         eqState?.deallocate(); eqState = nil
+        speedHpState?.deallocate(); speedHpState = nil
+        speedShelfState?.deallocate(); speedShelfState = nil
         eqChannels = 0
         eqActive = false
         leveler.teardown()
@@ -565,13 +614,100 @@ final class TapContext {
     func process(_ bufferList: UnsafeMutablePointer<AudioBufferList>, frames: Int) {
         guard frames > 0 else { return }
         // Order matters and mirrors the desktop graph (audio/analyser.ts):
-        //   AGC + compressor → EQ → FFT for the visualizer → limiter.
-        // The leveler's detectors run BEFORE the EQ so the user's curve cannot feed
-        // back into them, and the limiter runs after it so a boosted band cannot clip.
+        //   AGC + compressor → EQ → speed tone smoothing → FFT → limiter.
         leveler.preProcess(bufferList, frames: frames, isFloat: eqFloat)
         applyEq(bufferList, frames: frames)
+        applySpeedTone(bufferList, frames: frames)
         analyse(bufferList, frames: frames)
         leveler.limit(bufferList, frames: frames, isFloat: eqFloat)
+    }
+
+    private func updateSpeedToneCoefficients(for s: Float) {
+        let sr = max(8000.0, eqSampleRate)
+        if s < 0.995 {
+            let hpFreq = min(38.0, 20.0 + Double(1.0 - s) * 36.0)
+            let w0 = 2.0 * Double.pi * hpFreq / sr
+            let cosw = cos(w0)
+            let alpha = sin(w0) / (2.0 * 0.707)
+            let a0 = 1.0 + alpha
+            speedHpCoeffs = (
+                b0: Float(((1.0 + cosw) / 2.0) / a0),
+                b1: Float((-(1.0 + cosw)) / a0),
+                b2: Float(((1.0 + cosw) / 2.0) / a0),
+                a1: Float((-2.0 * cosw) / a0),
+                a2: Float((1.0 - alpha) / a0)
+            )
+        } else {
+            speedHpCoeffs = (1, 0, 0, 0, 0)
+        }
+
+        if s > 1.005 {
+            let db = max(-4.0, -Double(s - 1.0) * 4.5)
+            let freq = max(7000.0, 10500.0 - Double(s - 1.0) * 3000.0)
+            let A = pow(10.0, db / 40.0)
+            let w0 = 2.0 * Double.pi * freq / sr
+            let cosw = cos(w0)
+            let alpha = sin(w0) / 2.0 * sqrt(2.0)
+            let sqrtA = sqrt(A)
+            let a0 = (A + 1.0) - (A - 1.0) * cosw + 2.0 * sqrtA * alpha
+            speedShelfCoeffs = (
+                b0: Float((A * ((A + 1.0) + (A - 1.0) * cosw + 2.0 * sqrtA * alpha)) / a0),
+                b1: Float((-2.0 * A * ((A - 1.0) + (A + 1.0) * cosw)) / a0),
+                b2: Float((A * ((A + 1.0) + (A - 1.0) * cosw - 2.0 * sqrtA * alpha)) / a0),
+                a1: Float((2.0 * ((A - 1.0) - (A + 1.0) * cosw)) / a0),
+                a2: Float(((A + 1.0) - (A - 1.0) * cosw - 2.0 * sqrtA * alpha) / a0)
+            )
+        } else {
+            speedShelfCoeffs = (1, 0, 0, 0, 0)
+        }
+    }
+
+    private func runSingleBiquad(
+        _ p: UnsafeMutablePointer<Float>,
+        frames: Int,
+        step: Int,
+        state: UnsafeMutablePointer<Float>,
+        c: (b0: Float, b1: Float, b2: Float, a1: Float, a2: Float)
+    ) {
+        var x1 = state[0], x2 = state[1], y1 = state[2], y2 = state[3]
+        var idx = 0
+        for _ in 0..<frames {
+            let x = p[idx]
+            let y = c.b0 * x + c.b1 * x1 + c.b2 * x2 - c.a1 * y1 - c.a2 * y2
+            x2 = x1; x1 = x
+            y2 = y1; y1 = y
+            p[idx] = y
+            idx += step
+        }
+        state[0] = x1; state[1] = x2; state[2] = y1; state[3] = y2
+    }
+
+    private func applySpeedTone(_ bufferList: UnsafeMutablePointer<AudioBufferList>, frames: Int) {
+        guard eqFloat, eqChannels > 0, let hpSt = speedHpState, let shSt = speedShelfState else { return }
+        if let fresh = SpeedSettings.shared.tryRead(), abs(fresh - speedApplied) > 0.002 {
+            speedApplied = fresh
+            updateSpeedToneCoefficients(for: fresh)
+        }
+        let needHp = speedApplied < 0.995
+        let needShelf = speedApplied > 1.005
+        guard needHp || needShelf else { return }
+
+        let abl = UnsafeMutableAudioBufferListPointer(bufferList)
+        if abl.count >= eqChannels {
+            for ch in 0..<eqChannels {
+                guard let raw = abl[ch].mData else { continue }
+                let ptr = raw.assumingMemoryBound(to: Float.self)
+                if needHp { runSingleBiquad(ptr, frames: frames, step: 1, state: hpSt + ch * 4, c: speedHpCoeffs) }
+                if needShelf { runSingleBiquad(ptr, frames: frames, step: 1, state: shSt + ch * 4, c: speedShelfCoeffs) }
+            }
+        } else if abl.count == 1, Int(abl[0].mNumberChannels) == eqChannels, let raw = abl[0].mData {
+            let base = raw.assumingMemoryBound(to: Float.self)
+            for ch in 0..<eqChannels {
+                let ptr = base + ch
+                if needHp { runSingleBiquad(ptr, frames: frames, step: eqChannels, state: hpSt + ch * 4, c: speedHpCoeffs) }
+                if needShelf { runSingleBiquad(ptr, frames: frames, step: eqChannels, state: shSt + ch * 4, c: speedShelfCoeffs) }
+            }
+        }
     }
 
     // MARK: EQ
@@ -771,9 +907,11 @@ final class NativePlayer: NSObject {
     var currentDuration: Double = 0
     var masterVolume: Float = 1.0
     var fadeValue: Float = 1.0
+    var targetSpeed: Float = SpeedSettings.shared.read()
     var isPlaying: Bool = false
     private var tempFileURL: URL?
     private var fadeTimer: DispatchSourceTimer?
+    private var speedTimer: DispatchSourceTimer?
     private var tapContext: TapContext?
     private var timeControlObserver: NSKeyValueObservation?
     private var lastSyncedPlaying: Bool?
@@ -809,6 +947,8 @@ final class NativePlayer: NSObject {
         cleanupPlayer()
         self.tempFileURL = tempFile
         let item = AVPlayerItem(asset: asset)
+        // Analog varispeed (pitch shifts smoothly with tempo) — matches preservesPitch = false on desktop/Android.
+        item.audioTimePitchAlgorithm = .varispeed
         let av = AVPlayer(playerItem: item)
         av.volume = max(0.0, min(1.0, masterVolume * fadeValue))
         av.allowsExternalPlayback = true
@@ -887,9 +1027,13 @@ final class NativePlayer: NSObject {
                 self.syncLockScreen(force: self.lastSyncedPlaying != true)
             }
         }
-        timeControlObserver = av.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+        timeControlObserver = av.observe(\.timeControlStatus, options: [.new]) { [weak self] playerObj, _ in
             DispatchQueue.main.async {
-                self?.syncLockScreen(force: true)
+                guard let self = self else { return }
+                if self.isPlaying && playerObj.timeControlStatus == .playing && abs(playerObj.rate - self.targetSpeed) > 0.005 {
+                    playerObj.rate = self.targetSpeed
+                }
+                self.syncLockScreen(force: true)
             }
         }
         if let item = av.currentItem {
@@ -902,6 +1046,9 @@ final class NativePlayer: NSObject {
             statusObserver = item.observe(\.status, options: [.new]) { [weak self] it, _ in
                 guard let self = self else { return }
                 if it.status == .readyToPlay {
+                    if self.isPlaying, let av = self.player {
+                        av.rate = self.targetSpeed
+                    }
                     self.syncLockScreen(force: true)
                 } else if it.status == .failed {
                     let e = it.error as NSError?
@@ -918,15 +1065,61 @@ final class NativePlayer: NSObject {
     func play() {
         isPlaying = true
         player?.play()
+        if abs(targetSpeed - 1.0) > 0.005 {
+            player?.rate = targetSpeed
+        }
         bridge?.sendEvent("playingChange", id: id, data: ["playing": true])
         syncLockScreen(force: true)
     }
 
     func pause() {
         isPlaying = false
+        speedTimer?.cancel()
+        speedTimer = nil
         player?.pause()
         bridge?.sendEvent("playingChange", id: id, data: ["playing": false])
         syncLockScreen(force: true)
+    }
+
+    func setSpeed(_ speed: Float) {
+        let clamped = max(0.5, min(2.0, speed))
+        targetSpeed = clamped
+        speedTimer?.cancel()
+        speedTimer = nil
+
+        guard isPlaying, let av = player, av.timeControlStatus == .playing else {
+            syncLockScreen(force: true)
+            return
+        }
+        let from = av.rate > 0.1 ? av.rate : 1.0
+        if abs(from - clamped) < 0.005 {
+            av.rate = clamped
+            syncLockScreen(force: true)
+            return
+        }
+        let startTime = CACurrentMediaTime()
+        let duration = 0.18
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
+        timer.schedule(deadline: .now() + 0.025, repeating: 0.025)
+        timer.setEventHandler { [weak self] in
+            guard let self = self, self.isPlaying, let p = self.player else {
+                self?.speedTimer?.cancel()
+                self?.speedTimer = nil
+                return
+            }
+            let elapsed = CACurrentMediaTime() - startTime
+            let progress = min(1.0, Float(elapsed / duration))
+            let eased = 1.0 - pow(1.0 - progress, 3)
+            p.rate = from + (clamped - from) * eased
+            if progress >= 1.0 {
+                p.rate = clamped
+                self.speedTimer?.cancel()
+                self.speedTimer = nil
+                self.syncLockScreen(force: true)
+            }
+        }
+        speedTimer = timer
+        timer.resume()
     }
 
     func seek(to seconds: Double) {
@@ -996,6 +1189,8 @@ final class NativePlayer: NSObject {
     private func cleanupPlayer() {
         fadeTimer?.cancel()
         fadeTimer = nil
+        speedTimer?.cancel()
+        speedTimer = nil
         if let obs = timeObserver, let p = player { p.removeTimeObserver(obs) }
         timeObserver = nil
         if let obs = didEndObserver { NotificationCenter.default.removeObserver(obs) }
@@ -1113,6 +1308,13 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
             let targetNum = (body["target"] as? NSNumber)?.floatValue ?? (body["target"] as? Double).map(Float.init) ?? 1.0
             let durNum = (body["duration"] as? NSNumber)?.doubleValue ?? body["duration"] as? Double ?? 0.0
             players[handleId]?.setFade(to: targetNum, duration: durNum)
+        case "setSpeed":
+            let spd = (body["speed"] as? NSNumber)?.doubleValue ?? body["speed"] as? Double ?? 1.0
+            SpeedSettings.shared.update(speed: spd)
+            players[handleId]?.setSpeed(Float(spd))
+            if players[handleId] == nil, let ap = activePlayer {
+                ap.setSpeed(Float(spd))
+            }
         case "setActive":
             activePlayerId = handleId
             if let ap = activePlayer {
@@ -1388,8 +1590,9 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
 
         let pos = activePlayer?.currentTime() ?? 0
         let activePlay = activePlayer?.isActivelyPlaying() == true
+        let playRate = Double(activePlayer?.targetSpeed ?? SpeedSettings.shared.read())
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = (pos.isFinite && pos >= 0) ? pos : 0
-        info[MPNowPlayingInfoPropertyPlaybackRate] = activePlay ? 1.0 : 0.0
+        info[MPNowPlayingInfoPropertyPlaybackRate] = activePlay ? playRate : 0.0
 
         let artKey = (artwork ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         artworkGeneration += 1
@@ -1420,7 +1623,8 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
         if let p = position, p.isFinite, p >= 0 { i[MPNowPlayingInfoPropertyElapsedPlaybackTime] = p }
         if currentDuration > 0 { i[MPMediaItemPropertyPlaybackDuration] = currentDuration }
         let activePlay = activePlayer?.isActivelyPlaying() ?? playing
-        i[MPNowPlayingInfoPropertyPlaybackRate] = activePlay ? 1.0 : 0.0
+        let playRate = Double(activePlayer?.targetSpeed ?? SpeedSettings.shared.read())
+        i[MPNowPlayingInfoPropertyPlaybackRate] = activePlay ? playRate : 0.0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = i
     }
 

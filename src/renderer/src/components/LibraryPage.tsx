@@ -56,12 +56,17 @@ function playlistBelongsTo(pl: Playlist, provider: ServiceKey): boolean {
 }
 
 function MosaicCover({
+  cover,
   tracks,
   fallback
 }: {
+  cover?: string
   tracks: Track[]
   fallback: JSX.Element
 }): JSX.Element {
+  if (cover) {
+    return <img className="lib-mosaic-single" src={cover} alt="" />
+  }
   const arts: string[] = []
   const seen = new Set<string>()
   for (const tr of tracks) {
@@ -144,6 +149,7 @@ export function LibraryPage(): JSX.Element {
   const importYandexLikes = usePlayer((s) => s.importYandexLikes)
   const importSoundcloudLikes = usePlayer((s) => s.importSoundcloudLikes)
   const importSpotifyLikes = usePlayer((s) => s.importSpotifyLikes)
+  const importSpotifyPlaylistByUrl = usePlayer((s) => s.importSpotifyPlaylistByUrl)
   const addFolder = usePlayer((s) => s.addFolder)
   const rescan = usePlayer((s) => s.rescan)
   const setSettingsOpen = usePlayer((s) => s.setSettingsOpen)
@@ -155,11 +161,36 @@ export function LibraryPage(): JSX.Element {
   const [folderQuery, setFolderQuery] = useState('')
   const [creatingPlFor, setCreatingPlFor] = useState<ServiceKey | 'all' | null>(null)
   const [newPlName, setNewPlName] = useState('')
+  const [spLinkOpen, setSpLinkOpen] = useState(false)
+  const [spLinkUrl, setSpLinkUrl] = useState('')
+  const [spLinkBusy, setSpLinkBusy] = useState(false)
+  const [spLinkErr, setSpLinkErr] = useState(false)
   const [editingPlId, setEditingPlId] = useState<string | null>(null)
   const [editingPlName, setEditingPlName] = useState('')
   const [importState, setImportState] = useState<
     Partial<Record<'yandex' | 'soundcloud' | 'spotify', { busy?: boolean; msg?: string }>>
   >({})
+
+  async function handleImportSpotifyLink(): Promise<void> {
+    const u = spLinkUrl.trim()
+    if (!u || spLinkBusy) return
+    setSpLinkBusy(true)
+    setSpLinkErr(false)
+    try {
+      const pl = await importSpotifyPlaylistByUrl(u)
+      if (!pl) {
+        setSpLinkErr(true)
+        return
+      }
+      setSpLinkUrl('')
+      setSpLinkOpen(false)
+      openPlaylist(pl.id)
+    } catch {
+      setSpLinkErr(true)
+    } finally {
+      setSpLinkBusy(false)
+    }
+  }
 
   // Shared Likes + SoundCloud likes deduplicated (matching TrackList)
   const allLikes = useMemo(() => {
@@ -701,7 +732,11 @@ export function LibraryPage(): JSX.Element {
                     onClick={() => openPlaylist(pl.id)}
                   >
                     <div className="lib-pl-art">
-                      <MosaicCover tracks={pl.tracks} fallback={<LibPlaylistsArt size={44} />} />
+                      <MosaicCover
+                        cover={pl.cover}
+                        tracks={pl.tracks}
+                        fallback={<LibPlaylistsArt size={44} />}
+                      />
                       <button
                         className="lib-pl-play"
                         title={t('play')}
@@ -949,7 +984,11 @@ export function LibraryPage(): JSX.Element {
                     onClick={() => openPlaylist(pl.id)}
                   >
                     <div className="lib-pl-art">
-                      <MosaicCover tracks={pl.tracks} fallback={<LibPlaylistsArt size={44} />} />
+                      <MosaicCover
+                        cover={pl.cover}
+                        tracks={pl.tracks}
+                        fallback={<LibPlaylistsArt size={44} />}
+                      />
                     </div>
                     <div className="lib-pl-body">
                       <div className="lib-pl-name">{pl.name}</div>
@@ -1371,9 +1410,9 @@ export function LibraryPage(): JSX.Element {
                       </>
                     )}
 
-                    {card.id === 'spotify' &&
-                      (spAuth ? (
-                        <>
+                    {card.id === 'spotify' && (
+                      <>
+                        {spAuth ? (
                           <button
                             className="lib-svc-btn"
                             disabled={imp?.busy}
@@ -1384,35 +1423,66 @@ export function LibraryPage(): JSX.Element {
                               {imp?.busy ? t('libImporting') : imp?.msg || t('libImportLikes')}
                             </span>
                           </button>
-                          <button
-                            className="lib-svc-btn ghost"
-                            onClick={() => {
-                              setAutoSource(false)
-                              setSearchSource('spotify')
-                              setSource('explore')
-                            }}
-                          >
-                            <span>{t('explore')}</span>
-                          </button>
-                        </>
-                      ) : (
-                        <>
+                        ) : (
                           <button className="lib-svc-btn" onClick={() => setSettingsOpen(true)}>
                             <span>{t('libConnect')}</span>
                           </button>
+                        )}
+                        <button
+                          className="lib-svc-btn ghost"
+                          onClick={() => {
+                            setAutoSource(false)
+                            setSearchSource('spotify')
+                            setSource('explore')
+                          }}
+                        >
+                          <span>{t('explore')}</span>
+                        </button>
+                        {typeof window.api?.spImportPlaylist === 'function' && (
                           <button
                             className="lib-svc-btn ghost"
                             onClick={() => {
-                              setAutoSource(false)
-                              setSearchSource('spotify')
-                              setSource('explore')
+                              setSpLinkOpen((v) => !v)
+                              setSpLinkErr(false)
                             }}
                           >
-                            <span>{t('explore')}</span>
+                            <PlusIcon size={14} />
+                            <span>{t('spImportLinkBtn')}</span>
                           </button>
-                        </>
-                      ))}
+                        )}
+                      </>
+                    )}
                   </div>
+                  {card.id === 'spotify' && spLinkOpen && (
+                    <div className="lib-inline-create" style={{ marginTop: 10 }}>
+                      <input
+                        autoFocus
+                        className="lib-inline-input"
+                        placeholder={t('spImportLinkPlaceholder')}
+                        value={spLinkUrl}
+                        onChange={(e) => {
+                          setSpLinkUrl(e.target.value)
+                          setSpLinkErr(false)
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void handleImportSpotifyLink()
+                          if (e.key === 'Escape') setSpLinkOpen(false)
+                        }}
+                      />
+                      <button
+                        className="lib-pill-btn primary"
+                        disabled={spLinkBusy || !spLinkUrl.trim()}
+                        onClick={() => void handleImportSpotifyLink()}
+                      >
+                        <span>{spLinkBusy ? t('importing') : t('spImportBtn')}</span>
+                      </button>
+                      {spLinkErr && (
+                        <span className="set-row-sub" style={{ color: '#ff6b81' }}>
+                          {t('spImportLinkErr')}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </article>
               )
             })}

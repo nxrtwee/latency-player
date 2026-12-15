@@ -2342,6 +2342,50 @@ aside.sidebar.collapsed {
 .np-like.liked {
   color: var(--accent);
 }
+.np-speed-pill {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(0, 0, 0, 0.52);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.82;
+  transition:
+    opacity 0.15s ease,
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease,
+    transform 0.12s ease;
+}
+.np-art:hover .np-speed-pill,
+.np-speed-pill.active {
+  opacity: 1;
+}
+.np-speed-pill:hover {
+  background: rgba(0, 0, 0, 0.74);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+.np-speed-pill.active {
+  background: rgba(0, 0, 0, 0.72);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.np-speed-pill:active {
+  transform: scale(0.95);
+}
 /* Cover edit controls (change / reset), shown on hover over the artwork.
    Reused by the Now Playing art and the fullscreen player art. */
 .cover-edit {
@@ -7700,7 +7744,213 @@ html.m .home-strip-nav {
   border-color: var(--border-2);
   color: var(--text);
 }
+.modal-backdrop.alt-backdrop {
+  z-index: 70;
+}
+
 .alt-sec-btn:hover {
   background: rgba(255, 255, 255, 0.12);
   border-color: rgba(255, 255, 255, 0.25);
+}
+
+.sp-conv-box {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sp-conv-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sp-conv-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sp-conv-select {
+  flex: 1 1 220px;
+  min-width: 0;
+  cursor: pointer;
+}
+.sp-conv-select option {
+  background: #141519;
+  color: var(--text);
+}
+.sp-conv-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sp-conv-status {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sp-conv-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.sp-conv-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #1db954, var(--accent));
+  transition: width 0.2s ease;
+}
+.sp-conv-pl-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text);
+}
+.sp-conv-skipped {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sp-conv-skipped-list {
+  max-height: 200px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sp-conv-skipped-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+.sp-conv-skipped-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sp-conv-skipped-title {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sp-conv-skipped-sub {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sp-conv-divider {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sp-conv-import-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sp-conv-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  cursor: pointer;
+}
+.sp-conv-check-row input[type='checkbox'] {
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+
+/* ---------------- Scaled window sharpness (desktop < 100% zoom on 1x displays) ---------------- */
+html[data-win-scaled='1'] {
+  --lp-px: calc(1px / var(--lp-zoom, 1));
+  --border: rgba(255, 255, 255, 0.1);
+  --border-2: rgba(255, 255, 255, 0.065);
+}
+html[data-win-scaled='1'] body {
+  -webkit-font-smoothing: subpixel-antialiased;
+  text-rendering: optimizeLegibility;
+}
+html[data-win-scaled='1'] svg {
+  shape-rendering: geometricPrecision;
+}
+html[data-win-scaled='1'] .sidebar,
+html[data-win-scaled='1'] .content,
+html[data-win-scaled='1'] .rp-card,
+html[data-win-scaled='1'] .rp-settings,
+html[data-win-scaled='1'] .sidebar-profile,
+html[data-win-scaled='1'] .profile-account,
+html[data-win-scaled='1'] .pt-card,
+html[data-win-scaled='1'] .search-box,
+html[data-win-scaled='1'] .nav-back,
+html[data-win-scaled='1'] .btn-round,
+html[data-win-scaled='1'] .nav-soon,
+html[data-win-scaled='1'] .modal,
+html[data-win-scaled='1'] .sc-account,
+html[data-win-scaled='1'] .sc-chip,
+html[data-win-scaled='1'] .sp-conv-box,
+html[data-win-scaled='1'] .np-speed-pill,
+html[data-win-scaled='1'] .add-folder,
+html[data-win-scaled='1'] .home-wave,
+html[data-win-scaled='1'] .stat-card,
+html[data-win-scaled='1'] .pl-new-input,
+html[data-win-scaled='1'] .alt-btn {
+  border-width: var(--lp-px);
+}
+html[data-win-scaled='1'] .tl-head,
+html[data-win-scaled='1'] .modal-head {
+  border-bottom-width: var(--lp-px);
+}
+html[data-win-scaled='1'] .playerbar,
+html[data-win-scaled='1'] .sp-conv-divider {
+  border-top-width: var(--lp-px);
+}
+html[data-win-scaled='1'] .thumb-wrap,
+html[data-win-scaled='1'] .pb-art,
+html[data-win-scaled='1'] .np-art,
+html[data-win-scaled='1'] .pt-cover,
+html[data-win-scaled='1'] .pl-thumb {
+  box-shadow: inset 0 0 0 var(--lp-px) rgba(255, 255, 255, 0.08);
+  backface-visibility: hidden;
+}
+html[data-win-zoom-low='1'] {
+  --muted: #9ea8a2;
+  --muted-2: #727c77;
+}
+html[data-win-zoom-low='1'] .nav-label,
+html[data-win-zoom-low='1'] .nav-badge {
+  font-size: 12px;
+}
+html[data-win-zoom-low='1'] .pb-artist,
+html[data-win-zoom-low='1'] .np-artist,
+html[data-win-zoom-low='1'] .pl-count,
+html[data-win-zoom-low='1'] .sp-sub,
+html[data-win-zoom-low='1'] .sp-conv-skipped-sub {
+  font-size: 12.5px;
+}
+html[data-win-zoom-low='1'] .pb-time {
+  font-size: 12px;
+}
+html[data-win-zoom-low='1'] .np-speed-pill {
+  font-size: 11.5px;
+  padding: 3px 9px;
 }

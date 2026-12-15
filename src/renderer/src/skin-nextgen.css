@@ -1147,3 +1147,24 @@
     animation: none;
   }
 }
+
+/* ---- Scaled window crispness (< 100% zoom on 1x displays) ---- */
+html[data-win-scaled='1'][data-skin='nextgen'] .app::after {
+  opacity: 0.018;
+}
+html[data-win-zoom-low='1'][data-skin='nextgen'] .app::after {
+  opacity: 0;
+}
+html[data-win-scaled='1'][data-skin='nextgen'] .playerbar {
+  border-width: var(--lp-px);
+  border-top-width: var(--lp-px);
+}
+html[data-win-scaled='1'][data-skin='nextgen'] .sidebar,
+html[data-win-scaled='1'][data-skin='nextgen'] .content,
+html[data-win-scaled='1'][data-skin='nextgen'] .rp-card,
+html[data-win-scaled='1'][data-skin='nextgen'] .modal,
+html[data-win-scaled='1'][data-skin='nextgen'] .profile-account,
+html[data-win-scaled='1'][data-skin='nextgen'] .home-wave,
+html[data-win-scaled='1'][data-skin='nextgen'] .stat-card {
+  border-width: var(--lp-px);
+}

@@ -51,6 +51,9 @@ export function RightPanel({
   const prev = usePlayer((s) => s.prev)
   const seek = usePlayer((s) => s.seek)
   const setVolume = usePlayer((s) => s.setVolume)
+  const playbackSpeed = usePlayer((s) => s.playbackSpeed)
+  const setPlaybackSpeed = usePlayer((s) => s.setPlaybackSpeed)
+  const stepPlaybackSpeed = usePlayer((s) => s.stepPlaybackSpeed)
   const cycleRepeat = usePlayer((s) => s.cycleRepeat)
   const toggleShuffle = usePlayer((s) => s.toggleShuffle)
   const likes = usePlayer((s) => s.likes)
@@ -149,6 +152,24 @@ export function RightPanel({
                 onClick={() => toggleLike(track)}
               >
                 {liked ? <HeartFilledIcon size={18} /> : <HeartIcon size={18} />}
+              </button>
+              <button
+                type="button"
+                className={`np-speed-pill ${playbackSpeed !== 1 ? 'active' : ''}`}
+                title={t('speedHint')}
+                onClick={() => stepPlaybackSpeed(0.05)}
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  stepPlaybackSpeed(-0.05)
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault()
+                    setPlaybackSpeed(1)
+                  }
+                }}
+              >
+                {`X${playbackSpeed.toFixed(2)}`}
               </button>
               <div className="cover-edit">
                 <button

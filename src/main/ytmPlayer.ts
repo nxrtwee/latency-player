@@ -23,6 +23,9 @@ export interface MirrorMetadata {
   album?: string
   artwork?: string
   playing?: boolean
+  positionSec?: number
+  durationSec?: number
+  playbackRate?: number
 }
 
 export type SmtcAction =
@@ -36,6 +39,7 @@ export type SmtcAction =
 
 type EventSink = (ev: YtmPlayerEvent) => void
 type SmtcSink = (action: SmtcAction, arg?: number) => void
+type LevelsSink = (bins: number[]) => void
 
 interface StandbyReady {
   idx: number
@@ -54,6 +58,7 @@ let quitting = false
 let activeSessionId = 0
 let activeVideoId = ''
 let desiredVolume = 1
+let desiredSpeed = 1
 let wantPlaying = false
 let lastPlaying: boolean | null = null
 let lastDuration = 0
@@ -73,9 +78,12 @@ let recoverCount = 0
 let mirrorMeta: MirrorMetadata | null = null
 let preloadPath: string | null = null
 let smtcIpcWired = false
+let eqGains: number[] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+let eqEnabled = false
 
 let sink: EventSink | null = null
 let smtcSink: SmtcSink | null = null
+let levelsSink: LevelsSink | null = null
 
 export function setEventSink(cb: EventSink): void {
   sink = cb
@@ -85,12 +93,41 @@ export function setSmtcSink(cb: SmtcSink): void {
   smtcSink = cb
 }
 
+export function setLevelsSink(cb: LevelsSink): void {
+  levelsSink = cb
+}
+
+export async function setEq(gains: number[], enabled: boolean): Promise<void> {
+  eqGains = Array.isArray(gains) && gains.length === 10 ? gains.map((g) => Number(g) || 0) : eqGains
+  eqEnabled = Boolean(enabled)
+  const payload = JSON.stringify(eqGains)
+  for (const w of slots) {
+    if (!w || w.isDestroyed()) continue
+    await w.webContents
+      .executeJavaScript(`window.__lpSetEq?.(${payload}, ${eqEnabled ? 'true' : 'false'})`)
+      .catch(() => {})
+  }
+}
+
+export async function setSpeed(speed: number): Promise<void> {
+  const s = Number.isFinite(speed) ? Math.min(2.0, Math.max(0.5, Math.round(speed * 20) / 20)) : 1
+  desiredSpeed = s
+  for (const w of slots) {
+    if (!w || w.isDestroyed()) continue
+    await w.webContents
+      .executeJavaScript(`window.__lpSetSpeed?.(${s}, 180)`)
+      .catch(() => {})
+  }
+  const aw = activeWin()
+  if (aw) void pushMirrorMetadataToWin(aw)
+}
+
 let lastPushedMetaKey = ''
 
 export function setMirrorMetadata(meta: MirrorMetadata | null): void {
   mirrorMeta = meta ? { ...meta } : null
   const nextKey = mirrorMeta
-    ? `${mirrorMeta.title}|${mirrorMeta.artist || ''}|${mirrorMeta.album || ''}|${mirrorMeta.artwork || ''}|${Boolean(mirrorMeta.playing)}`
+    ? `${mirrorMeta.title}|${mirrorMeta.artist || ''}|${mirrorMeta.album || ''}|${mirrorMeta.artwork || ''}|${Boolean(mirrorMeta.playing)}|${Math.round(mirrorMeta.positionSec ?? 0)}|${Math.round(mirrorMeta.durationSec ?? 0)}|${mirrorMeta.playbackRate ?? desiredSpeed}`
     : ''
   if (nextKey === lastPushedMetaKey) return
   lastPushedMetaKey = nextKey
@@ -134,6 +171,13 @@ async function ensurePlayerPreload(): Promise<string> {
       const num = typeof arg === 'number' && Number.isFinite(arg) ? arg : undefined
       smtcSink?.(action as SmtcAction, num)
     })
+    ipcMain.on('ytm:levels', (e, bins: unknown) => {
+      const aw = activeWin()
+      if (!aw || aw.isDestroyed() || e.sender !== aw.webContents) return
+      if (Array.isArray(bins) && bins.length > 0) {
+        levelsSink?.(bins as number[])
+      }
+    })
   }
   const file = join(app.getPath('userData'), 'ytm-player-preload.js')
   const code = `const { contextBridge, ipcRenderer, webFrame } = require('electron');
@@ -143,26 +187,214 @@ contextBridge.exposeInMainWorld('__lpSmtcEmit', (action, arg) => {
     ipcRenderer.send('ytm:smtcAction', action, typeof arg === 'number' && Number.isFinite(arg) ? arg : undefined);
   }
 });
+contextBridge.exposeInMainWorld('__lpSendLevels', (bins) => {
+  if (Array.isArray(bins)) ipcRenderer.send('ytm:levels', bins);
+});
 webFrame.executeJavaScript(\`(() => {
   if (window.__lpPreloadDone) return;
   window.__lpPreloadDone = true;
   window.__lpVol = 1;
   window.__lpFadeMul = 1;
+  window.__lpSpeed = 1;
+  window.__lpEqState = { gains: [0,0,0,0,0,0,0,0,0,0], enabled: false };
+  window.__lpEqConnected = new WeakSet();
 
-  // Composition-safe volume lock (base volume * crossfade multiplier)
+  const EQ_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+  const applyToneSmoothing = () => {
+    const ctx = window.__lpEqCtx;
+    const hp = window.__lpSpeedHp;
+    const sf = window.__lpSpeedSoft;
+    if (!ctx || !hp || !sf) return;
+    const now = ctx.currentTime;
+    const s = typeof window.__lpSpeed === 'number' ? window.__lpSpeed : 1;
+    const hpFreq = s < 1 ? Math.min(38, 20 + (1 - s) * 36) : 18;
+    const shelfGain = s > 1 ? Math.max(-4, -(s - 1) * 4.5) : 0;
+    const shelfFreq = s > 1 ? Math.max(7000, 10500 - (s - 1) * 3000) : 9500;
+    hp.frequency.setTargetAtTime(hpFreq, now, 0.04);
+    sf.frequency.setTargetAtTime(shelfFreq, now, 0.04);
+    sf.gain.setTargetAtTime(shelfGain, now, 0.04);
+  };
+  window.__lpEnsureEq = function(el) {
+    if (!el || window.__lpEqConnected.has(el)) {
+      if (window.__lpEqCtx && window.__lpEqCtx.state === 'suspended') {
+        window.__lpEqCtx.resume().catch(() => {});
+      }
+      return;
+    }
+    try {
+      let ctx = window.__lpEqCtx;
+      if (!ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        ctx = new AC();
+        const filters = EQ_FREQS.map((f, i) => {
+          const b = ctx.createBiquadFilter();
+          b.type = 'peaking';
+          b.frequency.value = f;
+          b.Q.value = 1.1;
+          b.gain.value = window.__lpEqState.enabled ? (window.__lpEqState.gains[i] || 0) : 0;
+          return b;
+        });
+        const speedHp = ctx.createBiquadFilter();
+        speedHp.type = 'highpass';
+        speedHp.Q.value = 0.707;
+        speedHp.frequency.value = 18;
+        const speedSoft = ctx.createBiquadFilter();
+        speedSoft.type = 'highshelf';
+        speedSoft.frequency.value = 9500;
+        speedSoft.gain.value = 0;
+
+        const fadeGain = ctx.createGain();
+        fadeGain.gain.value = typeof window.__lpFadeMul === 'number' ? window.__lpFadeMul : 1;
+        fadeGain.connect(filters[0]);
+        for (let i = 0; i < filters.length - 1; i++) filters[i].connect(filters[i + 1]);
+        filters[filters.length - 1].connect(speedHp);
+        speedHp.connect(speedSoft);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.82;
+        speedSoft.connect(analyser);
+        analyser.connect(ctx.destination);
+        window.__lpEqCtx = ctx;
+        window.__lpFadeGain = fadeGain;
+        window.__lpEqFilters = filters;
+        window.__lpSpeedHp = speedHp;
+        window.__lpSpeedSoft = speedSoft;
+        window.__lpAnalyser = analyser;
+        window.__lpFreqBuf = new Uint8Array(analyser.frequencyBinCount);
+        applyToneSmoothing();
+      }
+      const src = ctx.createMediaElementSource(el);
+      src.connect(window.__lpFadeGain);
+      window.__lpEqConnected.add(el);
+      if (window.__lpFadeGain && ctx) {
+        const now = ctx.currentTime;
+        const target = typeof window.__lpFadeMul === 'number' ? window.__lpFadeMul : 1;
+        window.__lpFadeGain.gain.cancelScheduledValues(now);
+        window.__lpFadeGain.gain.setValueAtTime(target, now);
+      }
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    } catch {}
+  };
+
+  window.__lpSetFadeGain = function(val, rampMs) {
+    const target = Math.min(1, Math.max(0, Number.isFinite(val) ? val : 1));
+    window.__lpFadeMul = target;
+    const fg = window.__lpFadeGain;
+    const ctx = window.__lpEqCtx;
+    if (fg && ctx) {
+      try {
+        const now = ctx.currentTime;
+        const p = fg.gain;
+        p.cancelScheduledValues(now);
+        p.setValueAtTime(p.value, now);
+        if (rampMs && rampMs > 0) p.linearRampToValueAtTime(target, now + rampMs / 1000);
+        else p.setValueAtTime(target, now);
+        return;
+      } catch {}
+    }
+    const v = document.querySelector('video');
+    if (v) window.__lpApplyVol?.(v);
+  };
+
+  window.__lpSetEq = function(gains, enabled) {
+    window.__lpEqState = {
+      gains: Array.isArray(gains) && gains.length === 10 ? gains.slice() : [0,0,0,0,0,0,0,0,0,0],
+      enabled: Boolean(enabled)
+    };
+    const filters = window.__lpEqFilters;
+    if (filters) {
+      for (let i = 0; i < filters.length; i++) {
+        filters[i].gain.value = window.__lpEqState.enabled ? (window.__lpEqState.gains[i] || 0) : 0;
+      }
+    }
+  };
+
+  window.__lpSetSpeed = function(speed, rampMs) {
+    const target = Math.min(2, Math.max(0.5, Number.isFinite(speed) ? speed : 1));
+    window.__lpSpeed = target;
+    applyToneSmoothing();
+    if (window.__lpSpeedTimer) { clearInterval(window.__lpSpeedTimer); window.__lpSpeedTimer = null; }
+    const v = document.querySelector('video');
+    if (!v) return;
+    try {
+      v.preservesPitch = false;
+      if ('webkitPreservesPitch' in v) v.webkitPreservesPitch = false;
+    } catch {}
+    const cur = Number.isFinite(v.playbackRate) ? v.playbackRate : 1;
+    if (!rampMs || rampMs <= 0 || v.paused || Math.abs(cur - target) < 0.005) {
+      try { v.playbackRate = target; v.defaultPlaybackRate = target; } catch {}
+      return;
+    }
+    const start = Date.now();
+    window.__lpSpeedTimer = setInterval(() => {
+      const p = Math.min(1, Math.max(0, (Date.now() - start) / rampMs));
+      const eased = 1 - Math.pow(1 - p, 3);
+      const val = cur + (target - cur) * eased;
+      try { v.playbackRate = val; v.defaultPlaybackRate = val; } catch {}
+      if (p >= 1) {
+        clearInterval(window.__lpSpeedTimer);
+        window.__lpSpeedTimer = null;
+        try { v.playbackRate = target; } catch {}
+      }
+    }, 16);
+  };
+
+  const origPlay = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function() {
+    window.__lpEnsureEq?.(this);
+    try {
+      this.preservesPitch = false;
+      if ('webkitPreservesPitch' in this) this.webkitPreservesPitch = false;
+      if (typeof window.__lpSpeed === 'number' && Math.abs(this.playbackRate - window.__lpSpeed) > 0.005) {
+        this.playbackRate = window.__lpSpeed;
+      }
+    } catch {}
+    return origPlay.apply(this, arguments);
+  };
+
+  if (!window.__lpLevelsTimer) {
+    window.__lpLevelsTimer = setInterval(() => {
+      const an = window.__lpAnalyser;
+      const buf = window.__lpFreqBuf;
+      const v = document.querySelector('video');
+      if (!an || !buf || !v || v.paused || v.muted || v.volume <= 0.001 || window.__lpFadeMul <= 0.05) return;
+      an.getByteFrequencyData(buf);
+      const usable = Math.floor(buf.length * 0.7);
+      const n = 24;
+      const out = new Array(n);
+      let total = 0;
+      for (let i = 0; i < n; i++) {
+        const start = Math.floor((i / n) * usable);
+        const end = Math.max(start + 1, Math.floor(((i + 1) / n) * usable));
+        let sum = 0;
+        for (let j = start; j < end; j++) sum += buf[j];
+        const val = sum / (end - start) / 255;
+        out[i] = val;
+        total += val;
+      }
+      if (total > 0.01) window.__lpSendLevels?.(out);
+    }, 33);
+  }
+
+  // Composition-safe volume lock (base volume * crossfade multiplier, or GainNode when Web Audio connected)
   const volDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'volume');
   if (volDesc && volDesc.get && volDesc.set) {
     window.__lpApplyVol = function(el) {
       if (!el) return;
-      const eff = Math.min(1, Math.max(0, (window.__lpVol ?? 1) * (window.__lpFadeMul ?? 1)));
-      volDesc.set.call(el, eff);
+      const base = window.__lpVol ?? 1;
+      const mul = window.__lpEqConnected?.has(el) ? 1 : (window.__lpFadeMul ?? 1);
+      volDesc.set.call(el, Math.min(1, Math.max(0, base * mul)));
     };
     Object.defineProperty(HTMLMediaElement.prototype, 'volume', {
       configurable: true,
       get() { return volDesc.get.call(this); },
       set(val) {
-        const eff = Math.min(1, Math.max(0, (typeof window.__lpVol === 'number' ? window.__lpVol : val) * (typeof window.__lpFadeMul === 'number' ? window.__lpFadeMul : 1)));
-        volDesc.set.call(this, eff);
+        const base = typeof window.__lpVol === 'number' ? window.__lpVol : val;
+        const mul = window.__lpEqConnected?.has(this)
+          ? 1
+          : (typeof window.__lpFadeMul === 'number' ? window.__lpFadeMul : 1);
+        volDesc.set.call(this, Math.min(1, Math.max(0, base * mul)));
       }
     });
   }
@@ -189,7 +421,7 @@ webFrame.executeJavaScript(\`(() => {
         }
       }
 
-      window.__lpMsSync = function(meta, playbackState) {
+      window.__lpMsSync = function(meta, playbackState, posState) {
         try {
           const metaKey = meta ? JSON.stringify(meta) : '';
           if (realMetaDesc && realMetaDesc.set && window.__lpLastMsMetaKey !== metaKey) {
@@ -208,6 +440,13 @@ webFrame.executeJavaScript(\`(() => {
           if (realStateDesc && realStateDesc.set && playbackState && window.__lpLastMsState !== playbackState) {
             window.__lpLastMsState = playbackState;
             realStateDesc.set.call(ms, playbackState);
+          }
+          if (realSetPos && posState && posState.duration > 0 && Number.isFinite(posState.duration)) {
+            realSetPos.call(ms, {
+              duration: posState.duration,
+              position: Math.max(0, Math.min(posState.position || 0, posState.duration)),
+              playbackRate: posState.playbackRate > 0 ? posState.playbackRate : 1
+            });
           }
         } catch {}
       };
@@ -249,8 +488,18 @@ async function pushMirrorMetadataToWin(w: BrowserWindow): Promise<void> {
       })
     : 'null'
   const pbState = wantPlaying ? 'playing' : 'paused'
+  const dur = mirrorMeta?.durationSec && mirrorMeta.durationSec > 0 ? mirrorMeta.durationSec : lastDuration
+  const pos = mirrorMeta?.positionSec != null ? mirrorMeta.positionSec : lastKnownTime
+  const posPayload =
+    dur > 0 && Number.isFinite(dur)
+      ? JSON.stringify({
+          duration: dur,
+          position: Math.max(0, Math.min(pos, dur)),
+          playbackRate: mirrorMeta?.playbackRate || desiredSpeed || 1
+        })
+      : 'null'
   await w.webContents
-    .executeJavaScript(`window.__lpMsSync?.(${payload}, ${JSON.stringify(pbState)})`)
+    .executeJavaScript(`window.__lpMsSync?.(${payload}, ${JSON.stringify(pbState)}, ${posPayload})`)
     .catch(() => {})
 }
 
@@ -288,7 +537,11 @@ async function syncVolumeHookInPage(
           }
         }
         const v = document.querySelector('video');
+        window.__lpSetEq?.(${JSON.stringify(eqGains)}, ${eqEnabled ? 'true' : 'false'});
+        window.__lpSetSpeed?.(${desiredSpeed}, 0);
         if (v) {
+          window.__lpEnsureEq?.(v);
+          window.__lpSetFadeGain?.(${fadeMul}, 0);
           v.volume = ${vol};
           if (v.muted && ${vol} * ${fadeMul} > 0.0001) v.muted = false;
         }
@@ -570,9 +823,11 @@ async function performCrossfadeHandoff(sb: StandbyReady): Promise<void> {
         `(() => {
           if (window.__lpFadeTimer) { clearInterval(window.__lpFadeTimer); window.__lpFadeTimer = null; }
           window.__lpVol = ${desiredVolume};
-          window.__lpFadeMul = 0;
+          window.__lpSetFadeGain?.(0, 0);
           const v = document.querySelector('video');
           if (v) {
+            window.__lpEnsureEq?.(v);
+            window.__lpSetFadeGain?.(0, 0);
             v.volume = ${desiredVolume};
             v.muted = false;
             v.playbackRate = 1;
@@ -611,7 +866,7 @@ async function performCrossfadeHandoff(sb: StandbyReady): Promise<void> {
       const pA = a.t + (now - a.stamp) / 1000
       const pB = b.t + (now - b.stamp) / 1000
       const diff = pB - pA
-      const rate = clampRate(1.0 - diff * 3.0, 0.90, 1.10)
+      const rate = clampRate(desiredSpeed * (1.0 - diff * 3.0), desiredSpeed * 0.90, desiredSpeed * 1.10)
       await newWin.webContents
         .executeJavaScript(`(() => { const v = document.querySelector('video'); if (v) v.playbackRate = ${rate}; })()`)
         .catch(() => {})
@@ -622,90 +877,27 @@ async function performCrossfadeHandoff(sb: StandbyReady): Promise<void> {
     }
     if (aborted()) return
 
-    // Start synchronized 60fps (16ms setInterval — not rAF, which hidden windows throttle!) sin/cos fade
-    const fadeStart = Date.now() + 20
-    const fadeScript = (isIncoming: boolean): string => `(() => {
-      if (window.__lpFadeTimer) clearInterval(window.__lpFadeTimer);
-      const start = ${fadeStart};
-      const dur = ${CROSSFADE_MS};
-      window.__lpFadeTimer = setInterval(() => {
-        const p = Math.min(1, Math.max(0, (Date.now() - start) / dur));
-        window.__lpFadeMul = ${isIncoming ? 'Math.sin(p * Math.PI / 2)' : 'Math.cos(p * Math.PI / 2)'};
-        const v = document.querySelector('video');
-        if (v) v.volume = window.__lpVol;
-        if (p >= 1) {
-          clearInterval(window.__lpFadeTimer);
-          window.__lpFadeTimer = null;
-        }
-      }, 16);
-    })()`
-
-    ignoreTimeUntil = Date.now() + CROSSFADE_MS + 300
-    await Promise.all([
-      oldWin.webContents.executeJavaScript(fadeScript(false)).catch(() => {}),
-      newWin.webContents.executeJavaScript(fadeScript(true)).catch(() => {})
-    ])
-
-    // Keep micro phase trim during the overlap and publish smooth time progress
-    while (Date.now() < fadeStart + CROSSFADE_MS + 30) {
-      if (aborted()) break
-      await new Promise((r) => setTimeout(r, 130))
-      const [a, b] = await Promise.all([readSlotClock(oldWin), readSlotClock(newWin)])
-      if (a && b) {
-        const now = Math.max(a.stamp, b.stamp)
-        const pA = a.t + (now - a.stamp) / 1000
-        const pB = b.t + (now - b.stamp) / 1000
-        const diff = pB - pA
-        const rate = clampRate(1.0 - diff * 1.2, 0.97, 1.03)
-        await newWin.webContents
-          .executeJavaScript(`(() => { const v = document.querySelector('video'); if (v) v.playbackRate = ${rate}; })()`)
-          .catch(() => {})
-        lastKnownTime = Math.max(lastKnownTime, pB)
-        emit({ sessionId, type: 'time', timeSec: lastKnownTime })
-      }
-    }
-
-    if (aborted()) {
-      // Restore A cleanly if user paused or cancelled mid-fade
-      if (!oldWin.isDestroyed()) {
-        await oldWin.webContents
-          .executeJavaScript(
-            `(() => {
-              if (window.__lpFadeTimer) { clearInterval(window.__lpFadeTimer); window.__lpFadeTimer = null; }
-              window.__lpFadeMul = 1;
-              const v = document.querySelector('video');
-              if (v) v.volume = window.__lpVol;
-            })()`
-          )
-          .catch(() => {})
-      }
-      if (!newWin.isDestroyed()) {
-        newWin.webContents.setAudioMuted(true)
-        await newWin.webContents
-          .executeJavaScript(
-            `(() => {
-              if (window.__lpFadeTimer) { clearInterval(window.__lpFadeTimer); window.__lpFadeTimer = null; }
-              window.__lpFadeMul = 1;
-              const v = document.querySelector('video');
-              if (v) { v.playbackRate = 1; v.pause(); }
-            })()`
-          )
-          .catch(() => {})
-      }
-      return
-    }
-
-    // Finalize handoff to B
+    // Reset playbackRate to desiredSpeed cleanly before triggering sample-accurate Web Audio 60ms ramp
     await newWin.webContents
-      .executeJavaScript(
-        `(() => {
-          if (window.__lpFadeTimer) { clearInterval(window.__lpFadeTimer); window.__lpFadeTimer = null; }
-          window.__lpFadeMul = 1;
-          const v = document.querySelector('video');
-          if (v) { v.playbackRate = 1; v.volume = window.__lpVol; }
-        })()`
-      )
+      .executeJavaScript(`window.__lpSetSpeed?.(${desiredSpeed}, 0)`)
       .catch(() => {})
+    await new Promise((r) => setTimeout(r, 40))
+    if (aborted()) return
+
+    // Sample-accurate 60 ms Web Audio GainNode micro-crossfade: zero audible fade dip, zero waveform click
+    ignoreTimeUntil = Date.now() + 350
+    await Promise.all([
+      newWin.webContents.executeJavaScript(`window.__lpSetFadeGain?.(1, 60)`).catch(() => {}),
+      oldWin.webContents.executeJavaScript(`window.__lpSetFadeGain?.(0, 60)`).catch(() => {})
+    ])
+    await new Promise((r) => setTimeout(r, 85))
+    if (!oldWin.isDestroyed()) {
+      oldWin.webContents.setAudioMuted(true)
+      await oldWin.webContents
+        .executeJavaScript(`(() => { const v = document.querySelector('video'); if (v) { v.muted = true; v.pause(); } })()`)
+        .catch(() => {})
+    }
+
     const bEnd = await readSlotClock(newWin)
     const oldIdx = activeIdx as 0 | 1
     activeIdx = sb.idx
@@ -842,6 +1034,7 @@ function startPoll(sessionId: number, videoId: string): void {
           window.__lpVol = ${desiredVolume};
           window.__lpFadeMul = 1;
           if (v && !adShowing) {
+            window.__lpEnsureEq?.(v);
             if (Math.abs(v.volume - ${desiredVolume}) > 0.005) v.volume = ${desiredVolume};
             if (v.muted && ${desiredVolume} > 0.0001) v.muted = false;
             if (${wantPlaying ? 'true' : 'false'} && v.paused && !v.ended && v.readyState >= 2) {

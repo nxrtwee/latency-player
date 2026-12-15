@@ -1,6 +1,7 @@
 import type { Track } from '@shared/types'
 import type { PlaybackCallbacks, PlaybackHandle, PlaybackProvider } from '@renderer/providers/types'
 import { registerProvider } from '@renderer/providers/registry'
+import { createElementSpeedController, normalizeSpeed } from '@renderer/providers/speedControl'
 import { makeTrackAudio } from './graphAudio'
 import { createNativeAudio } from './nativeAudio'
 
@@ -58,6 +59,7 @@ function createNativeYt(
     setVolume: (v) => native.setVolume(v),
     setNormalization: () => {},
     setFade: (val, rampSec) => native.setFade(val, rampSec),
+    setSpeed: (speed) => native.setSpeed(speed),
     canOverlap: true,
     destroy: () => { destroyed = true; for (const u of unsubs) u(); native.destroy() }
   }
@@ -76,6 +78,7 @@ function createWebYt(track: Track, cb: PlaybackCallbacks): PlaybackHandle {
   let vol = 1
   let fadeVal = 1
   let normDb = 0
+  let speedVal = 1
   let pendingSeek: number | null = null
   let fallbackMode = false
 
@@ -88,7 +91,17 @@ function createWebYt(track: Track, cb: PlaybackCallbacks): PlaybackHandle {
 
   let audio: HTMLAudioElement | null = null
   let ctl: ReturnType<typeof makeTrackAudio> | null = null
+  let speedCtl: ReturnType<typeof createElementSpeedController> | null = null
   let audioReady = false
+
+  const YT_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]
+  const applyEmbedSpeed = (): void => {
+    if (!iframe?.contentWindow || !embedReady) return
+    const closest = YT_RATES.reduce((best, r) =>
+      Math.abs(r - speedVal) < Math.abs(best - speedVal) ? r : best
+    , 1)
+    sendCmd('setPlaybackRate', [closest])
+  }
 
   const applyEmbedVol = (): void => {
     if (!iframe?.contentWindow || !embedReady) return
@@ -115,11 +128,14 @@ function createWebYt(track: Track, cb: PlaybackCallbacks): PlaybackHandle {
     const el = new Audio()
     el.preload = 'auto'
     const c = makeTrackAudio(el)
+    const sc = createElementSpeedController(el)
     audio = el
     ctl = c
+    speedCtl = sc
     c.setVolume(vol)
     c.setNormalization(normDb)
     c.setFade(fadeVal)
+    sc.setSpeed(speedVal, true)
 
     el.addEventListener('timeupdate', () => { if (!destroyed) cb.onTime(el.currentTime) })
     el.addEventListener('durationchange', () => {
@@ -154,7 +170,10 @@ function createWebYt(track: Track, cb: PlaybackCallbacks): PlaybackHandle {
           el.currentTime = pendingSeek
           pendingSeek = null
         }
-        if (wantPlay) el.play().catch((e) => cb.onError(String(e)))
+        if (wantPlay) {
+          sc.syncBeforePlay()
+          el.play().catch((e) => cb.onError(String(e)))
+        }
       })
       .catch((e) => {
         if (!destroyed) cb.onError(`YouTube Music: ${e instanceof Error ? e.message : String(e)}`)
@@ -173,6 +192,7 @@ function createWebYt(track: Track, cb: PlaybackCallbacks): PlaybackHandle {
     if (data.event === 'onReady') {
       embedReady = true
       applyEmbedVol()
+      applyEmbedSpeed()
       if (pendingSeek != null) {
         sendCmd('seekTo', [pendingSeek, true])
         pendingSeek = null
@@ -234,7 +254,10 @@ function createWebYt(track: Track, cb: PlaybackCallbacks): PlaybackHandle {
     play() {
       wantPlay = true
       if (fallbackMode) {
-        if (audioReady) audio?.play().catch((e) => cb.onError(String(e)))
+        if (audioReady && audio) {
+          speedCtl?.syncBeforePlay()
+          audio.play().catch((e) => cb.onError(String(e)))
+        }
       } else {
         if (!iframe) mountEmbed()
         else if (embedReady) sendCmd('playVideo')
@@ -268,12 +291,18 @@ function createWebYt(track: Track, cb: PlaybackCallbacks): PlaybackHandle {
       if (fallbackMode) ctl?.setFade(value, rampSec)
       else applyEmbedVol()
     },
+    setSpeed(speed: number) {
+      speedVal = normalizeSpeed(speed)
+      if (fallbackMode) speedCtl?.setSpeed(speedVal)
+      else applyEmbedSpeed()
+    },
     destroy() {
       destroyed = true
       window.removeEventListener('message', onMsg)
       if (embedTimer) clearTimeout(embedTimer)
       if (pingTimer) clearInterval(pingTimer)
       if (iframe) { iframe.remove(); iframe = null }
+      if (speedCtl) { speedCtl.destroy(); speedCtl = null }
       if (ctl) { ctl.destroy(); ctl = null }
       if (audio) {
         audio.pause()

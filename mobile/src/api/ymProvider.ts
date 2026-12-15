@@ -11,6 +11,7 @@
 import type { Track } from '@shared/types'
 import type { PlaybackCallbacks, PlaybackHandle, PlaybackProvider } from '@renderer/providers/types'
 import { registerProvider } from '@renderer/providers/registry'
+import { createElementSpeedController } from '@renderer/providers/speedControl'
 import { makeTrackAudio } from './graphAudio'
 import { feedMp3, mseMode, type Mp3Feed } from './mp3Mse'
 import { createNativeAudio } from './nativeAudio'
@@ -79,6 +80,7 @@ function createNativeYM(
     setVolume: (v) => native.setVolume(v),
     setNormalization: () => {},
     setFade: (value, rampSec) => native.setFade(value, rampSec),
+    setSpeed: (speed) => native.setSpeed(speed),
     canOverlap: true,
     destroy: () => { destroyed = true; for (const u of unsubs) u(); native.destroy() }
   }
@@ -92,6 +94,7 @@ function createWebYM(track: Track, cb: PlaybackCallbacks): PlaybackHandle {
   // CORS, or, since it doesn't, by being fed into a MediaSource by hand (mp3Mse.ts);
   // only if that fails too does this fall back to the plain volume fader.
   const ctl = makeTrackAudio(audio)
+  const speedCtl = createElementSpeedController(audio)
 
   audio.addEventListener('timeupdate', () => cb.onTime(audio.currentTime))
   audio.addEventListener('durationchange', () => {
@@ -110,7 +113,10 @@ function createWebYM(track: Track, cb: PlaybackCallbacks): PlaybackHandle {
   let feed: Mp3Feed | null = null
 
   const tryPlay = (): void => {
-    if (ready && wantPlay) audio.play().catch((e) => cb.onError(String(e)))
+    if (ready && wantPlay) {
+      speedCtl.syncBeforePlay()
+      audio.play().catch((e) => cb.onError(String(e)))
+    }
   }
 
   window.api
@@ -157,8 +163,10 @@ function createWebYM(track: Track, cb: PlaybackCallbacks): PlaybackHandle {
     setVolume: (v) => ctl.setVolume(v),
     setNormalization: (db) => ctl.setNormalization(db),
     setFade: (value, rampSec) => ctl.setFade(value, rampSec),
+    setSpeed: (speed) => speedCtl.setSpeed(speed),
     destroy: () => {
       destroyed = true
+      speedCtl.destroy()
       feed?.destroy()
       ctl.destroy()
       audio.pause()

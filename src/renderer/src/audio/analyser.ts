@@ -40,6 +40,9 @@ export const EQ_BAND_COUNT = EQ_FREQUENCIES.length
 export const EQ_MAX_DB = 12
 
 let eqFilters: BiquadFilterNode[] = []
+let speedHighpass: BiquadFilterNode | null = null
+let speedSoftener: BiquadFilterNode | null = null
+let currentSpeed = 1
 /** First node sources should connect into (EQ input when present, else analyser). */
 let chainHead: AudioNode | null = null
 
@@ -155,6 +158,29 @@ export function resetLeveler(): void {
 
 export type { LevelerConfig, LevelerStrength }
 
+function applySpeedToneFilters(): void {
+  if (!ctx || !speedHighpass || !speedSoftener) return
+  const now = ctx.currentTime
+  const s = Number.isFinite(currentSpeed) ? currentSpeed : 1
+  // Slowed (<1): gently tighten sub-bass mud (<34 Hz) and keep a natural, warm top.
+  // Speed Up (>1): gently tame piercing pitched-up highs above ~8.5 kHz.
+  const hpFreq = s < 1 ? Math.min(38, 20 + (1 - s) * 36) : 18
+  const shelfGainDb = s > 1 ? Math.max(-4, -(s - 1) * 4.5) : 0
+  const shelfFreq = s > 1 ? Math.max(7000, 10500 - (s - 1) * 3000) : 9500
+  speedHighpass.frequency.setTargetAtTime(hpFreq, now, 0.04)
+  speedSoftener.frequency.setTargetAtTime(shelfFreq, now, 0.04)
+  speedSoftener.gain.setTargetAtTime(shelfGainDb, now, 0.04)
+}
+
+/**
+ * Update subtle acoustic smoothing for varispeed playback (anti-harshness on Speed Up,
+ * clean sub-bass control on Slowed, bypassed at 1.0x).
+ */
+export function setSpeedToneSmoothing(speed: number): void {
+  currentSpeed = Number.isFinite(speed) ? speed : 1
+  applySpeedToneFilters()
+}
+
 function buildEqChain(context: AudioContext, output: AudioNode): void {
   const eff = getEffectiveEqState()
   eqFilters = EQ_FREQUENCIES.map((f, i) => {
@@ -165,9 +191,22 @@ function buildEqChain(context: AudioContext, output: AudioNode): void {
     node.gain.value = eff.gains[i]
     return node
   })
+  speedHighpass = context.createBiquadFilter()
+  speedHighpass.type = 'highpass'
+  speedHighpass.Q.value = 0.707
+  speedHighpass.frequency.value = 18
+
+  speedSoftener = context.createBiquadFilter()
+  speedSoftener.type = 'highshelf'
+  speedSoftener.frequency.value = 9500
+  speedSoftener.gain.value = 0
+
   // Wire the filters in series, terminating into `output` (the post-EQ bus).
   for (let i = 0; i < eqFilters.length - 1; i++) eqFilters[i].connect(eqFilters[i + 1])
-  eqFilters[eqFilters.length - 1].connect(output)
+  eqFilters[eqFilters.length - 1].connect(speedHighpass)
+  speedHighpass.connect(speedSoftener)
+  speedSoftener.connect(output)
+  applySpeedToneFilters()
   chainHead = eqFilters[0]
 }
 

@@ -14,6 +14,7 @@ import type { Track } from '@shared/types'
 import type { PlaybackCallbacks, PlaybackHandle, PlaybackProvider } from '@renderer/providers/types'
 import { registerProvider } from '@renderer/providers/registry'
 import { connectElement, resumeAudio } from '@renderer/audio/analyser'
+import { createElementSpeedController } from '@renderer/providers/speedControl'
 import { resolveUrl } from './localfiles'
 import { createNativeAudio } from './nativeAudio'
 
@@ -69,6 +70,7 @@ function createNativeLocal(
     setVolume: (v) => native.setVolume(v),
     setNormalization: () => {},
     setFade: (value, rampSec) => native.setFade(value, rampSec),
+    setSpeed: (speed) => native.setSpeed(speed),
     canOverlap: true,
     destroy: () => { destroyed = true; for (const u of unsubs) u(); native.destroy() }
   }
@@ -78,6 +80,7 @@ function createWebLocal(cb: PlaybackCallbacks, url: Promise<string | null>): Pla
   const audio = new Audio()
   audio.preload = 'auto'
   const audioCtl = connectElement(audio)
+  const speedCtl = createElementSpeedController(audio)
 
   audio.addEventListener('timeupdate', () => cb.onTime(audio.currentTime))
   audio.addEventListener('durationchange', () => {
@@ -98,7 +101,7 @@ function createWebLocal(cb: PlaybackCallbacks, url: Promise<string | null>): Pla
     if (!u) return cb.onError(MISSING)
     audio.src = u
     if (pendingSeek != null) audio.currentTime = pendingSeek
-    if (wantPlay) { resumeAudio(); void audio.play().catch((e) => cb.onError(String(e))) }
+    if (wantPlay) { resumeAudio(); speedCtl.syncBeforePlay(); void audio.play().catch((e) => cb.onError(String(e))) }
   })
 
   return {
@@ -106,6 +109,7 @@ function createWebLocal(cb: PlaybackCallbacks, url: Promise<string | null>): Pla
       wantPlay = true
       if (!audio.src) return // the source attaches itself below, then plays
       resumeAudio()
+      speedCtl.syncBeforePlay()
       void audio.play().catch((e) => cb.onError(String(e)))
     },
     pause: () => { wantPlay = false; audio.pause() },
@@ -116,8 +120,10 @@ function createWebLocal(cb: PlaybackCallbacks, url: Promise<string | null>): Pla
     setVolume: (v) => { audio.volume = Math.min(1, Math.max(0, v)) },
     setNormalization: (db) => audioCtl.setNormalization(db),
     setFade: (value, rampSec) => audioCtl.setFade(value, rampSec),
+    setSpeed: (speed) => speedCtl.setSpeed(speed),
     destroy: () => {
       destroyed = true
+      speedCtl.destroy()
       audioCtl.disconnect()
       audio.pause()
       audio.removeAttribute('src')

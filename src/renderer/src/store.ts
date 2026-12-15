@@ -36,8 +36,13 @@ import {
   resetLeveler,
   getTrebleBoost,
   setTrebleBoost as setEqTrebleBoost,
+  getEffectiveEqState,
+  onEqChange,
+  setExternalLevelSource,
+  setSpeedToneSmoothing,
   type LevelerStrength
 } from './audio/analyser'
+import { normalizeSpeed } from './providers/speedControl'
 import {
   buildLikesBundle,
   likesBundleFilename,
@@ -120,6 +125,47 @@ export type NavEntry =
   | { kind: 'album'; album: Album }
   | { kind: 'mix'; mix: Mix }
 
+export type SpotifyConvertTarget = Exclude<SpotifyStreamSource, 'spotify'>
+export type SpotifyConvertMode = 'link' | 'offline'
+
+export interface SpotifyConvertOptions {
+  scope: 'likes' | string
+  scopeTracks?: Track[]
+  target: SpotifyConvertTarget
+  mode: SpotifyConvertMode
+  skipLinked: boolean
+  createPlaylist: boolean
+  playlistName: string
+}
+
+export interface SpotifyConversionState {
+  running: boolean
+  cancelled: boolean
+  total: number
+  done: number
+  linked: number
+  downloaded: number
+  alreadyLinked: number
+  skipped: Track[]
+  createdPlaylistId: string | null
+  createdPlaylistName: string | null
+  error: string | null
+}
+
+const INITIAL_SP_CONVERSION: SpotifyConversionState = {
+  running: false,
+  cancelled: false,
+  total: 0,
+  done: 0,
+  linked: 0,
+  downloaded: 0,
+  alreadyLinked: 0,
+  skipped: [],
+  createdPlaylistId: null,
+  createdPlaylistName: null,
+  error: null
+}
+
 interface PlayerState {
   // navigation
   source: Source
@@ -144,6 +190,18 @@ interface PlayerState {
   altSourcePickerTrack: Track | null
   openAltSourcePicker: (track: Track | null) => void
   setTrackAltSource: (track: Track, altSource: Track | null) => Promise<void>
+  spConversion: SpotifyConversionState
+  startSpotifyConversion: (opts: SpotifyConvertOptions) => Promise<void>
+  cancelSpotifyConversion: () => void
+  clearSpotifyConversionReport: () => void
+  clearAltSources: (
+    scope:
+      | { kind: 'all' }
+      | { kind: 'likes' }
+      | { kind: 'playlist'; playlistId: string }
+      | { kind: 'trackIds'; trackIds: string[] }
+  ) => Promise<void>
+  importSpotifyPlaylistByUrl: (urlOrId: string) => Promise<Playlist | null>
 
   // recently played (most-recent first), with play timestamps
   recentlyPlayed: PlayedTrack[]
@@ -340,6 +398,7 @@ interface PlayerState {
   positionSec: number
   durationSec: number
   volume: number
+  playbackSpeed: number
   repeat: RepeatMode
   shuffle: boolean
   // when the queue runs out, keep playing by appending related tracks
@@ -366,8 +425,13 @@ interface PlayerState {
 
   // playlist actions
   loadPlaylists: () => Promise<void>
-  createPlaylist: (name: string, originProvider?: ProviderId) => Promise<Playlist>
-  saveServicePlaylist: (name: string, tracks: Track[], originProvider?: ProviderId) => Promise<Playlist>
+  createPlaylist: (name: string, originProvider?: ProviderId, cover?: string) => Promise<Playlist>
+  saveServicePlaylist: (
+    name: string,
+    tracks: Track[],
+    originProvider?: ProviderId,
+    cover?: string
+  ) => Promise<Playlist>
   renamePlaylist: (id: string, name: string) => Promise<void>
   deletePlaylist: (id: string) => Promise<void>
   addToPlaylist: (id: string, track: Track) => Promise<void>
@@ -555,6 +619,8 @@ interface PlayerState {
   removeFromQueue: (index: number) => void
   seek: (sec: number) => void
   setVolume: (v: number) => void
+  setPlaybackSpeed: (speed: number) => void
+  stepPlaybackSpeed: (delta: number) => void
   cycleRepeat: () => void
   toggleShuffle: () => void
   toggleAutopilot: () => void
@@ -630,6 +696,14 @@ const VOLUME_KEY = 'lp.volume'
 const initialVolume = (() => {
   const v = Number(localStorage.getItem(VOLUME_KEY))
   return Number.isFinite(v) && v >= 0 && v <= 1 ? v : 0.8
+})()
+
+const SPEED_KEY = 'lp.playbackSpeed'
+const initialPlaybackSpeed = (() => {
+  const raw = localStorage.getItem(SPEED_KEY)
+  if (!raw) return 1
+  const v = Number(raw)
+  return Number.isFinite(v) && v > 0 ? normalizeSpeed(v) : 1
 })()
 
 const RECENT_KEY = 'lp.recent'
@@ -759,7 +833,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
         artwork: track.artwork,
         positionSec,
         durationSec,
-        playing: isPlaying
+        playing: isPlaying,
+        playbackRate: get().playbackSpeed || 1
       })
     } catch {
       /* ignore */
@@ -784,6 +859,61 @@ export const usePlayer = create<PlayerState>((set, get) => {
     return !!(cap?.isNativePlatform?.() && cap.getPlatform?.() === 'ios')
   }
 
+  let smtcKeepAliveEl: HTMLAudioElement | null = null
+  let smtcSilentUrl: string | null = null
+  function ensureSmtcKeepAlive(): HTMLAudioElement | null {
+    if (typeof document === 'undefined' || document.documentElement.classList.contains('m')) {
+      return null
+    }
+    if (typeof window.api?.spWebPlayTrack !== 'function') return null
+    if (!smtcKeepAliveEl) {
+      if (!smtcSilentUrl) {
+        const sampleRate = 8000
+        const dataBytes = sampleRate * 2
+        const buf = new ArrayBuffer(44 + dataBytes)
+        const v = new DataView(buf)
+        const str = (off: number, s: string): void => {
+          for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i))
+        }
+        str(0, 'RIFF')
+        v.setUint32(4, 36 + dataBytes, true)
+        str(8, 'WAVE')
+        str(12, 'fmt ')
+        v.setUint32(16, 16, true)
+        v.setUint16(20, 1, true)
+        v.setUint16(22, 1, true)
+        v.setUint32(24, sampleRate, true)
+        v.setUint32(28, sampleRate * 2, true)
+        v.setUint16(32, 2, true)
+        v.setUint16(34, 16, true)
+        str(36, 'data')
+        v.setUint32(40, dataBytes, true)
+        smtcSilentUrl = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }))
+      }
+      const el = new Audio(smtcSilentUrl)
+      el.loop = true
+      el.volume = 0.01
+      el.muted = false
+      smtcKeepAliveEl = el
+    }
+    return smtcKeepAliveEl
+  }
+
+  function syncSmtcKeepAlive(hasTrack: boolean, playing: boolean): void {
+    const needsExternalFocus = Boolean(hasTrack && handle?.externalAudio)
+    if (!needsExternalFocus) {
+      if (smtcKeepAliveEl && !smtcKeepAliveEl.paused) smtcKeepAliveEl.pause()
+      return
+    }
+    const el = ensureSmtcKeepAlive()
+    if (!el) return
+    if (playing) {
+      if (el.paused) void el.play().catch(() => {})
+    } else if (!el.paused) {
+      el.pause()
+    }
+  }
+
   let lastSmtcFallbackTrackId = ''
   function updateMediaSession(): void {
     if (osMediaSessionOwnedByNative()) return
@@ -793,10 +923,12 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const ms = navigator.mediaSession
       const track = currentIndex >= 0 ? queue[currentIndex] : undefined
       if (!track) {
+        syncSmtcKeepAlive(false, false)
         ms.metadata = null
         ms.playbackState = 'none'
         return
       }
+      syncSmtcKeepAlive(true, isPlaying)
       const art = coverOf(track, customCovers) || track.artwork
       ms.metadata = new MediaMetadata({
         title: track.title,
@@ -825,19 +957,26 @@ export const usePlayer = create<PlayerState>((set, get) => {
         else void probeSpotifyCdn().then((ok) => { if (!ok) triggerFallback() })
       }
       ms.playbackState = isPlaying ? 'playing' : 'paused'
-      if (durationSec > 0 && Number.isFinite(durationSec)) {
-        try {
-          ms.setPositionState({
-            duration: durationSec,
-            position: Math.max(0, Math.min(positionSec, durationSec)),
-            playbackRate: 1
-          })
-        } catch {
-          /* position can briefly exceed duration during a track swap — ignore */
-        }
-      }
+      syncMediaSessionPosition()
     } catch {
       /* MediaSession unsupported — ignore */
+    }
+  }
+
+  function syncMediaSessionPosition(): void {
+    if (osMediaSessionOwnedByNative()) return
+    if (!('mediaSession' in navigator)) return
+    const { durationSec, positionSec, playbackSpeed } = get()
+    if (durationSec > 0 && Number.isFinite(durationSec)) {
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: durationSec,
+          position: Math.max(0, Math.min(positionSec, durationSec)),
+          playbackRate: playbackSpeed || 1
+        })
+      } catch {
+        /* position can briefly exceed duration during a track swap — ignore */
+      }
     }
   }
 
@@ -1225,6 +1364,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
         if (nowMs - lastNpPublish > 1000) {
           lastNpPublish = nowMs
           publishNowPlaying()
+          syncMediaSessionPosition()
         }
       },
       onDuration: (sec) => {
@@ -1399,7 +1539,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
   /** Start playing `nextIndex` behind the current track and cross-fade over `dur`. */
   function startCrossfade(nextIndex: number, dur: number): void {
-    const { queue, volume } = get()
+    const { queue, volume, playbackSpeed } = get()
     const track = queue[nextIndex]
     if (!track || isTrackUnplayable(track)) return
     const playTrack = resolvePlayableTrack(track)
@@ -1413,6 +1553,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     incoming = inc
     inc.setVolume(volume)
     inc.setNormalization(normDbFor(track))
+    if (playbackSpeed !== 1) inc.setSpeed?.(playbackSpeed)
     inc.setFade(0)
     inc.play()
     // The ramp waits for the incoming track's first tick (see onTime) — starting it
@@ -1520,6 +1661,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     handle = provider.createPlayback(playTrack, makeCallbacks(token))
     handle.setVolume(volume)
     handle.setNormalization(normDbFor(track))
+    if (get().playbackSpeed !== 1) handle.setSpeed?.(get().playbackSpeed)
     // New track, new loudness: the leveler must measure this one rather than carry
     // the last one's level over (audio/leveler.ts explains why that matters).
     resetLeveler()
@@ -1636,9 +1778,269 @@ export const usePlayer = create<PlayerState>((set, get) => {
     offlineTracks: [],
     downloading: [],
     altSourcePickerTrack: null,
+    spConversion: { ...INITIAL_SP_CONVERSION },
 
     openAltSourcePicker(track) {
       set({ altSourcePickerTrack: track })
+    },
+
+    cancelSpotifyConversion() {
+      set((s) => ({
+        spConversion: s.spConversion.running ? { ...s.spConversion, cancelled: true } : s.spConversion
+      }))
+    },
+
+    clearSpotifyConversionReport() {
+      set((s) => (s.spConversion.running ? {} : { spConversion: { ...INITIAL_SP_CONVERSION } }))
+    },
+
+    async importSpotifyPlaylistByUrl(urlOrId) {
+      if (typeof window.api?.spImportPlaylist !== 'function') return null
+      const res = await window.api.spImportPlaylist(urlOrId)
+      if (!res || res.tracks.length === 0) return null
+      const created = await get().saveServicePlaylist(
+        res.title,
+        res.tracks,
+        'spotify',
+        res.cover
+      )
+      return created
+    },
+
+    async clearAltSources(scope) {
+      const stripList = <T extends Track>(arr: T[], ids?: Set<string>): T[] =>
+        arr.map((t) => {
+          if (!t.altSource) return t
+          if (ids && !ids.has(t.id)) return t
+          const copy = { ...t }
+          delete copy.altSource
+          return copy
+        })
+
+      const idSet =
+        scope.kind === 'trackIds'
+          ? new Set(scope.trackIds)
+          : scope.kind === 'likes'
+            ? new Set(get().likes.filter((t) => t.altSource).map((t) => t.id))
+            : scope.kind === 'playlist'
+              ? new Set(
+                  (get().playlists.find((p) => p.id === scope.playlistId)?.tracks || [])
+                    .filter((t) => t.altSource)
+                    .map((t) => t.id)
+                )
+              : undefined
+
+      try {
+        const res = await window.api?.clearAltSources?.(scope)
+        if (res) {
+          set((s) => ({
+            likes: res.likes,
+            playlists: res.playlists,
+            queue: stripList(s.queue, idSet),
+            recentlyPlayed: stripList(s.recentlyPlayed, idSet),
+            searchResults: stripList(s.searchResults, idSet),
+            artistTracks: stripList(s.artistTracks, idSet),
+            albumTracks: stripList(s.albumTracks, idSet)
+          }))
+          syncLikedIds()
+          return
+        }
+      } catch {
+        /* fallback in-memory */
+      }
+      set((s) => ({
+        likes: scope.kind === 'playlist' ? s.likes : stripList(s.likes, idSet),
+        playlists: s.playlists.map((p) => {
+          if (scope.kind === 'playlist' && p.id !== scope.playlistId) return p
+          if (scope.kind === 'likes') return p
+          return { ...p, tracks: stripList(p.tracks, idSet) }
+        }),
+        queue: stripList(s.queue, idSet),
+        recentlyPlayed: stripList(s.recentlyPlayed, idSet),
+        searchResults: stripList(s.searchResults, idSet),
+        artistTracks: stripList(s.artistTracks, idSet),
+        albumTracks: stripList(s.albumTracks, idSet)
+      }))
+      syncLikedIds()
+    },
+
+    async startSpotifyConversion(opts) {
+      if (get().spConversion.running) return
+      if (typeof window.api?.spResolveCrossSource !== 'function') return
+
+      let rawTracks: Track[] = []
+      if (opts.scope === 'likes') {
+        rawTracks = get().likes
+      } else if (opts.scope.startsWith('local:')) {
+        const pid = opts.scope.slice('local:'.length)
+        rawTracks = get().playlists.find((p) => p.id === pid)?.tracks ?? []
+      } else if (opts.scopeTracks) {
+        rawTracks = opts.scopeTracks
+      } else if (opts.scope.startsWith('sp:')) {
+        const aid = opts.scope.slice('sp:'.length)
+        rawTracks = await window.api.spAlbumTracks(aid, 'playlist').catch(() => [])
+      }
+
+      const seen = new Set<string>()
+      const list = rawTracks.filter((t) => {
+        if (t.providerId !== 'spotify' || seen.has(t.id)) return false
+        seen.add(t.id)
+        return true
+      })
+
+      set({
+        spConversion: {
+          ...INITIAL_SP_CONVERSION,
+          running: list.length > 0,
+          total: list.length
+        }
+      })
+      if (list.length === 0) return
+
+      const applyPatchedTrack = async (updated: Track): Promise<void> => {
+        const patchList = <T extends Track>(arr: T[]): T[] =>
+          arr.map((t) =>
+            t.id === updated.id
+              ? { ...t, unavailable: updated.unavailable, altSource: updated.altSource }
+              : t
+          )
+        try {
+          const res = await window.api?.updateTrackMeta?.(updated)
+          if (res) {
+            set((s) => ({
+              likes: res.likes,
+              playlists: res.playlists,
+              queue: patchList(s.queue),
+              recentlyPlayed: patchList(s.recentlyPlayed),
+              searchResults: patchList(s.searchResults),
+              artistTracks: patchList(s.artistTracks),
+              albumTracks: patchList(s.albumTracks)
+            }))
+            syncLikedIds()
+            return
+          }
+        } catch {
+          /* fallback to in-memory update */
+        }
+        set((s) => ({
+          likes: patchList(s.likes),
+          playlists: s.playlists.map((p) => ({ ...p, tracks: patchList(p.tracks) })),
+          queue: patchList(s.queue),
+          recentlyPlayed: patchList(s.recentlyPlayed),
+          searchResults: patchList(s.searchResults),
+          artistTracks: patchList(s.artistTracks),
+          albumTracks: patchList(s.albumTracks)
+        }))
+        syncLikedIds()
+      }
+
+      const converted: Track[] = []
+      let cursor = 0
+      const workers = Math.min(3, list.length)
+
+      const worker = async (): Promise<void> => {
+        while (true) {
+          if (get().spConversion.cancelled) break
+          const idx = cursor++
+          if (idx >= list.length) break
+          const track = list[idx]
+          let resultTrack: Track | null = null
+          let linkedNow = false
+          let alreadyNow = false
+          let downloadedNow = false
+
+          try {
+            if (opts.skipLinked && track.altSource) {
+              resultTrack = track
+              alreadyNow = true
+            } else {
+              const matched = await window.api.spResolveCrossSource(track, opts.target)
+              if (matched) {
+                const updated: Track = { ...track, altSource: matched }
+                await applyPatchedTrack(updated)
+                resultTrack = updated
+                linkedNow = true
+              }
+            }
+
+            if (resultTrack && opts.mode === 'offline' && !get().offlineIds.includes(resultTrack.id)) {
+              const stored = await window.api.offlineDownload(resultTrack)
+              if (stored) {
+                const url = await window.api.offlineLocalUrl(resultTrack.id)
+                if (url) offlineUrls.set(resultTrack.id, url)
+                downloadedNow = true
+                set((s) => ({
+                  offlineIds: s.offlineIds.includes(resultTrack!.id)
+                    ? s.offlineIds
+                    : [...s.offlineIds, resultTrack!.id],
+                  offlineTracks: [
+                    stored,
+                    ...s.offlineTracks.filter((x) => x.id !== resultTrack!.id)
+                  ]
+                }))
+              }
+            }
+          } catch {
+            resultTrack = null
+          }
+
+          if (resultTrack) {
+            converted.push(resultTrack)
+          }
+
+          set((s) => ({
+            spConversion: {
+              ...s.spConversion,
+              done: s.spConversion.done + 1,
+              linked: s.spConversion.linked + (linkedNow ? 1 : 0),
+              alreadyLinked: s.spConversion.alreadyLinked + (alreadyNow ? 1 : 0),
+              downloaded: s.spConversion.downloaded + (downloadedNow ? 1 : 0),
+              skipped: resultTrack ? s.spConversion.skipped : [...s.spConversion.skipped, track]
+            }
+          }))
+        }
+      }
+
+      try {
+        await Promise.all(Array.from({ length: workers }, () => worker()))
+
+        let createdPlaylistId: string | null = null
+        let createdPlaylistName: string | null = null
+        if (opts.createPlaylist && converted.length > 0) {
+          const name = opts.playlistName.trim() || 'Spotify (конверт.)'
+          const beforeIds = new Set(get().playlists.map((p) => p.id))
+          const afterCreate = await window.api.createPlaylist(name, 'spotify')
+          const created = afterCreate.find((p) => !beforeIds.has(p.id))
+          if (created) {
+            const ordered = converted.slice()
+            const orderMap = new Map(list.map((t, i) => [t.id, i]))
+            ordered.sort((a, b) => (orderMap.get(a.id) ?? 0) - (orderMap.get(b.id) ?? 0))
+            const afterAdd = await window.api.addTracksToPlaylist(created.id, ordered)
+            set({ playlists: afterAdd })
+            createdPlaylistId = created.id
+            createdPlaylistName = created.name
+          } else {
+            set({ playlists: afterCreate })
+          }
+        }
+
+        set((s) => ({
+          spConversion: {
+            ...s.spConversion,
+            running: false,
+            createdPlaylistId,
+            createdPlaylistName
+          }
+        }))
+      } catch (err) {
+        set((s) => ({
+          spConversion: {
+            ...s.spConversion,
+            running: false,
+            error: err instanceof Error ? err.message : String(err)
+          }
+        }))
+      }
     },
 
     async setTrackAltSource(track, altSource) {
@@ -1664,9 +2066,23 @@ export const usePlayer = create<PlayerState>((set, get) => {
             searchResults: patchList(s.searchResults),
             artistTracks: patchList(s.artistTracks),
             albumTracks: patchList(s.albumTracks),
-            altSourcePickerTrack: null
+            altSourcePickerTrack: null,
+            spConversion: altSource
+              ? {
+                  ...s.spConversion,
+                  skipped: s.spConversion.skipped.filter((x) => x.id !== updated.id)
+                }
+              : s.spConversion
           }))
           syncLikedIds()
+          if (altSource && get().spConversion.createdPlaylistId) {
+            const pid = get().spConversion.createdPlaylistId!
+            const targetPl = get().playlists.find((p) => p.id === pid)
+            if (targetPl && !targetPl.tracks.some((x) => x.id === updated.id)) {
+              const nextPlaylists = await window.api.addToPlaylist(pid, updated).catch(() => null)
+              if (nextPlaylists) set({ playlists: nextPlaylists })
+            }
+          }
           return
         }
       } catch {
@@ -1680,7 +2096,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
         searchResults: patchList(s.searchResults),
         artistTracks: patchList(s.artistTracks),
         albumTracks: patchList(s.albumTracks),
-        altSourcePickerTrack: null
+        altSourcePickerTrack: null,
+        spConversion: altSource
+          ? {
+              ...s.spConversion,
+              skipped: s.spConversion.skipped.filter((x) => x.id !== updated.id)
+            }
+          : s.spConversion
       }))
       syncLikedIds()
     },
@@ -1884,6 +2306,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     positionSec: 0,
     durationSec: 0,
     volume: initialVolume,
+    playbackSpeed: initialPlaybackSpeed,
     repeat: 'off',
     shuffle: false,
     autopilot: localStorage.getItem('lp.autopilot') === '1',
@@ -1942,14 +2365,15 @@ export const usePlayer = create<PlayerState>((set, get) => {
       set({ playlists })
     },
 
-    async createPlaylist(name, originProvider) {
-      const playlists = await window.api.createPlaylist(name, originProvider)
+    async createPlaylist(name, originProvider, cover) {
+      const beforeIds = new Set(get().playlists.map((p) => p.id))
+      const playlists = await window.api.createPlaylist(name, originProvider, cover)
       set({ playlists })
-      return playlists[playlists.length - 1]
+      return playlists.find((p) => !beforeIds.has(p.id)) ?? playlists[playlists.length - 1]
     },
 
-    async saveServicePlaylist(name, tracks, originProvider) {
-      const created = await get().createPlaylist(name, originProvider)
+    async saveServicePlaylist(name, tracks, originProvider, cover) {
+      const created = await get().createPlaylist(name, originProvider, cover)
       if (tracks.length > 0 && created) {
         const playlists = await window.api.addTracksToPlaylist(created.id, tracks)
         set({ playlists })
@@ -4081,6 +4505,30 @@ export const usePlayer = create<PlayerState>((set, get) => {
       set({ volume })
     },
 
+    setPlaybackSpeed(speed) {
+      const next = normalizeSpeed(speed)
+      handle?.setSpeed?.(next)
+      incoming?.setSpeed?.(next)
+      setSpeedToneSmoothing(next)
+      try {
+        localStorage.setItem(SPEED_KEY, String(next))
+      } catch {
+        /* ignore */
+      }
+      set({ playbackSpeed: next })
+      updateMediaSession()
+      publishNowPlaying()
+      // Re-sync after the 180ms rate glide completes so OS timeline catches the exact settled speed
+      setTimeout(() => {
+        syncMediaSessionPosition()
+        publishNowPlaying()
+      }, 220)
+    },
+
+    stepPlaybackSpeed(delta) {
+      get().setPlaybackSpeed(get().playbackSpeed + delta)
+    },
+
     cycleRepeat() {
       const order: RepeatMode[] = ['off', 'all', 'one']
       const next = order[(order.indexOf(get().repeat) + 1) % order.length]
@@ -4178,3 +4626,41 @@ setLevelerConfig({
   targetLufs: usePlayer.getState().normalizeTargetLufs,
   strength: usePlayer.getState().levelerStrength
 })
+setSpeedToneSmoothing(usePlayer.getState().playbackSpeed)
+
+// Mirror EQ curve & live spectrum levels for desktop background YouTube Music playback.
+if (
+  typeof document !== 'undefined' &&
+  !document.documentElement.classList.contains('m') &&
+  typeof window !== 'undefined' &&
+  typeof window.api?.ytmWebSetEq === 'function'
+) {
+  const pushYtmEq = (st: { gains: number[]; enabled: boolean }): void => {
+    void window.api.ytmWebSetEq?.(st.gains, st.enabled).catch(() => {})
+  }
+  pushYtmEq(getEffectiveEqState())
+  onEqChange(pushYtmEq)
+
+  if (typeof window.api?.onYtmLevels === 'function') {
+    let lastYtmBins: number[] = []
+    let lastYtmAt = 0
+    window.api.onYtmLevels((bins) => {
+      lastYtmBins = bins
+      lastYtmAt = Date.now()
+    })
+    setExternalLevelSource((out) => {
+      const s = usePlayer.getState()
+      const cur = s.currentIndex >= 0 ? s.queue[s.currentIndex] : undefined
+      if (!s.isPlaying || !cur) return false
+      const effProv = cur.altSource ? cur.altSource.providerId : cur.providerId
+      if (effProv !== 'youtube' && cur.providerId !== 'spotify') return false
+      if (Date.now() - lastYtmAt > 250 || lastYtmBins.length === 0) return false
+      const n = out.length
+      for (let i = 0; i < n; i++) {
+        const idx = Math.min(lastYtmBins.length - 1, Math.floor((i / n) * lastYtmBins.length))
+        out[i] = lastYtmBins[idx] || 0
+      }
+      return true
+    })
+  }
+}

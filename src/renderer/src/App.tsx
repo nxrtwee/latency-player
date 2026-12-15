@@ -119,6 +119,33 @@ export function App(): JSX.Element {
   const [splashDone, setSplashDone] = useState(false)
 
   useEffect(() => {
+    const applyZoomAttrs = (zoom: number): void => {
+      const root = document.documentElement
+      const z = Number.isFinite(zoom) && zoom > 0 ? zoom : 1
+      if (z < 0.99) {
+        root.style.setProperty('--lp-zoom', String(z))
+        root.setAttribute('data-win-scaled', '1')
+        if (z <= 0.88) root.setAttribute('data-win-zoom-low', '1')
+        else root.removeAttribute('data-win-zoom-low')
+      } else {
+        root.style.removeProperty('--lp-zoom')
+        root.removeAttribute('data-win-scaled')
+        root.removeAttribute('data-win-zoom-low')
+      }
+    }
+    if (typeof window.api?.getWindowZoom === 'function') {
+      void window.api.getWindowZoom().then(applyZoomAttrs).catch(() => {})
+    }
+    const offZoom =
+      typeof window.api?.onWindowZoom === 'function'
+        ? window.api.onWindowZoom(applyZoomAttrs)
+        : undefined
+    return () => {
+      offZoom?.()
+    }
+  }, [])
+
+  useEffect(() => {
     const root = document.documentElement
     root.setAttribute('data-theme', theme)
     root.setAttribute('data-skin', skin)

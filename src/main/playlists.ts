@@ -32,12 +32,17 @@ function newId(): string {
   return `pl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
 }
 
-export async function create(name: string, originProvider?: ProviderId): Promise<Playlist[]> {
+export async function create(
+  name: string,
+  originProvider?: ProviderId,
+  cover?: string
+): Promise<Playlist[]> {
   const playlist: Playlist = {
     id: newId(),
     name: name.trim() || 'New Playlist',
     tracks: [],
-    ...(originProvider ? { originProvider } : {})
+    ...(originProvider ? { originProvider } : {}),
+    ...(cover ? { cover } : {})
   }
   playlists = [...playlists, playlist]
   await persist()
@@ -102,6 +107,28 @@ export async function updateTrack(track: Track): Promise<Playlist[]> {
         return next
       })
     }
+  })
+  if (changed) await persist()
+  return playlists
+}
+
+export async function clearAltSources(
+  scope: { kind: 'all' } | { kind: 'playlist'; playlistId: string } | { kind: 'trackIds'; ids: Set<string> }
+): Promise<Playlist[]> {
+  let changed = false
+  playlists = playlists.map((p) => {
+    if (scope.kind === 'playlist' && p.id !== scope.playlistId) return p
+    let plChanged = false
+    const nextTracks = p.tracks.map((t) => {
+      if (!t.altSource) return t
+      if (scope.kind === 'trackIds' && !scope.ids.has(t.id)) return t
+      plChanged = true
+      changed = true
+      const copy = { ...t }
+      delete copy.altSource
+      return copy
+    })
+    return plChanged ? { ...p, tracks: nextTracks } : p
   })
   if (changed) await persist()
   return playlists

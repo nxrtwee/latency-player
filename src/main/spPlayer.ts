@@ -1,5 +1,5 @@
 import { app, session } from 'electron'
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, promises as fsp } from 'node:fs'
 import * as net from 'node:net'
@@ -229,6 +229,7 @@ let prevTrackId = ''
 let prevTrackSig = ''
 let prevMediaSrc = ''
 let desiredVolume = 1
+let desiredSpeed = 1
 let wantPlaying = false
 let lastPlaying: boolean | null = null
 let lastDuration = 0
@@ -240,7 +241,11 @@ let startTrackSignature = ''
 let ignoreTimeUntil = 0
 let pollStartedAt = 0
 let recoveryTriedForSession = 0
+let streamRecoverCount = 0
+let streamRecovering = false
 let adRecoveryAt = 0
+let volumeSeedScriptId = ''
+let navChain: Promise<void> = Promise.resolve()
 
 export function setEventSink(cb: EventSink): void {
   sink = cb
@@ -326,19 +331,77 @@ function closeCdp(): void {
   cdpReadyPromise = null
 }
 
-function killBrowser(): void {
-  closeCdp()
-  cookiesSynced = false
-  if (browserProc) {
+function terminatePidTree(pid: number): void {
+  if (!pid || pid <= 0) return
+  if (process.platform === 'win32') {
     try {
-      browserProc.kill()
+      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 3000
+      })
+      return
+    } catch {
+      /* process already exited or taskkill unavailable */
+    }
+  }
+  try {
+    process.kill(pid, 'SIGKILL')
+  } catch {
+    /* ignore */
+  }
+}
+
+function cleanupOrphanSpChromeOnWin(): void {
+  if (process.platform !== 'win32') return
+  try {
+    const prof = getProfileDir().replace(/'/g, "''")
+    execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe' OR Name='brave.exe'" | Where-Object { $_.CommandLine -like '*${prof}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`
+      ],
+      { stdio: 'ignore', windowsHide: true, timeout: 4000 }
+    )
+  } catch {
+    /* ignore */
+  }
+}
+
+function killBrowser(): void {
+  const proc = browserProc
+  const pid = proc?.pid
+  if (cdpWs?.isOpen()) {
+    try {
+      cdpWs.sendText(JSON.stringify({ id: cdpSeq++, method: 'Browser.close', params: {} }))
     } catch {
       /* ignore */
     }
-    browserProc = null
   }
+  closeCdp()
+  volumeSeedScriptId = ''
+  cookiesSynced = false
+  browserProc = null
   cdpPort = 0
+  if (proc) {
+    if (pid) terminatePidTree(pid)
+    else {
+      try {
+        proc.kill('SIGTERM')
+      } catch {
+        /* ignore */
+      }
+    }
+  }
 }
+
+process.once('exit', () => {
+  quitting = true
+  killBrowser()
+})
 
 function cdpSend<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
   const ws = cdpWs
@@ -387,11 +450,24 @@ async function evalPage<T = unknown>(expression: string): Promise<T> {
 const INJECT_INIT_SCRIPT = `(() => {
   if (window.__lpSpInit) return;
   window.__lpSpInit = true;
-  window.__lpVol = 1;
-  window.__lpFadeMul = 1;
+  if (typeof window.__lpVol !== 'number') window.__lpVol = 1;
+  if (typeof window.__lpFadeMul !== 'number') window.__lpFadeMul = 1;
+  if (typeof window.__lpSpeed !== 'number') window.__lpSpeed = 1;
+  window.__lpSwitching = false;
   window.__lpMedia = new Set();
   window.__lpSpHandlers = {};
   window.__lpSpConn = { devId: '', auth: '', clientToken: '', spclient: '' };
+
+  const volDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'volume');
+  const applyVol = (el) => {
+    if (!el || !volDesc || !volDesc.set) return;
+    const base = typeof window.__lpVol === 'number' ? window.__lpVol : 1;
+    const mul = typeof window.__lpFadeMul === 'number' ? window.__lpFadeMul : 1;
+    const eff = Math.min(1, Math.max(0, base * mul));
+    try { volDesc.set.call(el, eff); } catch {}
+    if (eff <= 0.0001) { try { el.muted = true; } catch {} }
+  };
+  window.__lpApplyVol = applyVol;
 
   window.__lpCmd = async function(cmd) {
     const c = window.__lpSpConn;
@@ -436,13 +512,28 @@ const INJECT_INIT_SCRIPT = `(() => {
     return origFetch.apply(this, arguments);
   };
 
-  // Capture off-DOM & DOM media elements + enforce composition-safe volume lock
+  // Capture off-DOM & DOM media elements + enforce composition-safe volume lock before playback starts
+  const applySpeed = (el) => {
+    if (!el) return;
+    const s = typeof window.__lpSpeed === 'number' ? window.__lpSpeed : 1;
+    try {
+      el.preservesPitch = false;
+      if ('webkitPreservesPitch' in el) el.webkitPreservesPitch = false;
+      if (Math.abs(el.playbackRate - s) > 0.005) el.playbackRate = s;
+    } catch {}
+  };
   const track = (el) => {
-    if (el && (el.tagName === 'AUDIO' || el.tagName === 'VIDEO')) window.__lpMedia.add(el);
+    if (el && (el.tagName === 'AUDIO' || el.tagName === 'VIDEO')) {
+      window.__lpMedia.add(el);
+      applyVol(el);
+      applySpeed(el);
+    }
   };
   const origPlay = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function() {
     track(this);
+    applyVol(this);
+    applySpeed(this);
     return origPlay.apply(this, arguments);
   };
   const origSetKeys = HTMLMediaElement.prototype.setMediaKeys;
@@ -467,7 +558,6 @@ const INJECT_INIT_SCRIPT = `(() => {
     };
   }
 
-  const volDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'volume');
   if (volDesc && volDesc.get && volDesc.set) {
     Object.defineProperty(HTMLMediaElement.prototype, 'volume', {
       configurable: true,
@@ -554,7 +644,22 @@ async function syncAuthCookiesToChrome(): Promise<boolean> {
   return true
 }
 
-async function spawnWidevineBrowser(): Promise<void> {
+async function syncVolumeSeedScript(): Promise<void> {
+  if (!cdpWs?.isOpen()) return
+  if (volumeSeedScriptId) {
+    await cdpSend('Page.removeScriptToEvaluateOnNewDocument', {
+      identifier: volumeSeedScriptId
+    }).catch(() => {})
+    volumeSeedScriptId = ''
+  }
+  const res = await cdpSend<{ identifier?: string }>('Page.addScriptToEvaluateOnNewDocument', {
+    source: `window.__lpVol = ${desiredVolume};`
+  }).catch(() => null)
+  if (res?.identifier) volumeSeedScriptId = res.identifier
+}
+
+async function spawnWidevineBrowser(allowOrphanCleanup = true): Promise<void> {
+  if (quitting) throw new Error('Spotify browser quitting')
   const exe = findWidevineBrowser()
   if (!exe) {
     throw new Error('Spotify: не найден браузер с Widevine CDM (установите Google Chrome)')
@@ -596,58 +701,88 @@ async function spawnWidevineBrowser(): Promise<void> {
     { stdio: ['ignore', 'ignore', 'pipe'] }
   )
   browserProc = proc
-  proc.on('exit', () => {
+  let earlyExitCode: number | null = null
+  proc.on('exit', (code) => {
+    earlyExitCode = code
     if (browserProc === proc) {
       browserProc = null
       cdpPort = 0
       closeCdp()
+      if (!quitting && activeSessionId > 0 && wantPlaying && !endedEmitted && !streamRecovering) {
+        void recoverInterruptedStream(activeSessionId, 'Фоновый процесс Spotify неожиданно завершился')
+      }
     }
   })
 
   let stderrBuf = ''
-  const detectedPort = await new Promise<number>((resolve, reject) => {
-    const deadline = setTimeout(() => {
-      reject(new Error('Spotify: фоновый плеер не запустился вовремя'))
-    }, 15000)
+  let detectedPort: number
+  try {
+    detectedPort = await new Promise<number>((resolve, reject) => {
+      const deadline = setTimeout(() => {
+        reject(new Error('Spotify: фоновый плеер не запустился вовремя'))
+      }, 15000)
 
-    const finish = (port: number): void => {
-      clearTimeout(deadline)
-      resolve(port)
-    }
+      const finish = (port: number): void => {
+        clearTimeout(deadline)
+        resolve(port)
+      }
 
-    proc.stderr?.on('data', (chunk: Buffer) => {
-      stderrBuf += chunk.toString('utf8')
-      const m = stderrBuf.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//)
-      if (m) finish(Number(m[1]))
-    })
+      proc.stderr?.on('data', (chunk: Buffer) => {
+        stderrBuf += chunk.toString('utf8')
+        const m = stderrBuf.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//)
+        if (m) finish(Number(m[1]))
+      })
 
-    const pollPortFile = async (): Promise<void> => {
-      for (let i = 0; i < 45; i++) {
-        if (quitting || browserProc !== proc) {
-          clearTimeout(deadline)
-          reject(new Error('Spotify browser stopped'))
-          return
-        }
-        try {
-          const txt = await fsp.readFile(join(prof, 'DevToolsActivePort'), 'utf8')
-          const firstLine = Number(txt.split(/\r?\n/)[0]?.trim())
-          if (Number.isFinite(firstLine) && firstLine > 0) {
-            finish(firstLine)
+      const pollPortFile = async (): Promise<void> => {
+        for (let i = 0; i < 45; i++) {
+          if (quitting || browserProc !== proc) {
+            clearTimeout(deadline)
+            reject(
+              new Error(
+                earlyExitCode === 0
+                  ? 'Spotify orphan profile lock'
+                  : 'Spotify browser stopped'
+              )
+            )
             return
           }
-        } catch {
-          /* wait for file */
+          try {
+            const txt = await fsp.readFile(join(prof, 'DevToolsActivePort'), 'utf8')
+            const firstLine = Number(txt.split(/\r?\n/)[0]?.trim())
+            if (Number.isFinite(firstLine) && firstLine > 0) {
+              finish(firstLine)
+              return
+            }
+          } catch {
+            /* wait for file */
+          }
+          await new Promise((r) => setTimeout(r, 200))
         }
-        await new Promise((r) => setTimeout(r, 200))
       }
+      void pollPortFile()
+    })
+  } catch (err) {
+    if (allowOrphanCleanup && !quitting) {
+      killBrowser()
+      cleanupOrphanSpChromeOnWin()
+      await spawnWidevineBrowser(false)
+      return
     }
-    void pollPortFile()
-  })
+    throw err
+  }
 
+  if (quitting) {
+    killBrowser()
+    throw new Error('Spotify browser quitting')
+  }
   cdpPort = detectedPort
 
   let pageWsUrl = ''
   for (let i = 0; i < 25; i++) {
+    if (quitting) {
+      killBrowser()
+      throw new Error('Spotify browser quitting')
+    }
     try {
       const list = (await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json()) as Array<{
         type?: string
@@ -701,9 +836,19 @@ async function spawnWidevineBrowser(): Promise<void> {
       }
     },
     () => {
-      if (cdpWs === ws) closeCdp()
+      if (cdpWs === ws) {
+        closeCdp()
+        if (!quitting && activeSessionId > 0 && wantPlaying && !endedEmitted && !streamRecovering) {
+          void recoverInterruptedStream(activeSessionId, 'Соединение с фоновым плеером Spotify потеряно')
+        }
+      }
     }
   )
+  if (quitting) {
+    ws.close()
+    killBrowser()
+    throw new Error('Spotify browser quitting')
+  }
   cdpWs = ws
 
   await cdpSend('Runtime.enable')
@@ -716,6 +861,7 @@ async function spawnWidevineBrowser(): Promise<void> {
     mobile: false
   })
   await cdpSend('Runtime.addBinding', { name: '__lpSmtcEmit' })
+  await syncVolumeSeedScript()
   await cdpSend('Page.addScriptToEvaluateOnNewDocument', { source: INJECT_INIT_SCRIPT })
 }
 
@@ -758,13 +904,63 @@ async function syncVolumeInPage(vol: number, fadeMul = 1): Promise<void> {
     `(() => {
       window.__lpVol = ${vol};
       window.__lpFadeMul = ${fadeMul};
+      for (const el of window.__lpMedia || []) window.__lpApplyVol?.(el);
       const m = window.__lpGetActiveMedia?.();
       if (m) {
-        m.volume = ${vol};
+        window.__lpApplyVol?.(m);
         if (m.muted && ${vol} * ${fadeMul} > 0.0001) m.muted = false;
       }
     })()`
   ).catch(() => {})
+}
+
+async function recoverInterruptedStream(sessionId: number, reason: string): Promise<void> {
+  if (
+    quitting ||
+    streamRecovering ||
+    sessionId !== activeSessionId ||
+    !activeTrackId ||
+    endedEmitted
+  ) {
+    return
+  }
+  if (streamRecoverCount >= 2) {
+    stopPoll()
+    emit({ sessionId, type: 'error', error: reason })
+    return
+  }
+  streamRecovering = true
+  streamRecoverCount++
+  const resumeAt = lastKnownTime > 2 ? lastKnownTime : 0
+  const trackToRestore = activeTrackId
+  stopPoll()
+  try {
+    killBrowser()
+    await ensureReady()
+    if (quitting || sessionId !== activeSessionId || trackToRestore !== activeTrackId) return
+    readyEmitted = false
+    wasNearEnd = false
+    startTrackSignature = ''
+    prevTrackId = ''
+    prevTrackSig = ''
+    prevMediaSrc = ''
+    await navigateAndStartTrack(sessionId, trackToRestore, true)
+    if (resumeAt > 2 && sessionId === activeSessionId) {
+      for (let i = 0; i < 40; i++) {
+        if (sessionId !== activeSessionId || readyEmitted) break
+        await new Promise((r) => setTimeout(r, 150))
+      }
+      if (sessionId === activeSessionId && readyEmitted) {
+        await seek(sessionId, resumeAt).catch(() => {})
+      }
+    }
+  } catch {
+    if (sessionId === activeSessionId && !quitting) {
+      emit({ sessionId, type: 'error', error: reason })
+    }
+  } finally {
+    streamRecovering = false
+  }
 }
 
 function stopPoll(): void {
@@ -777,9 +973,16 @@ function stopPoll(): void {
 function startPoll(sessionId: number): void {
   stopPoll()
   pollStartedAt = Date.now()
+  let lastRepeatFixAt = 0
   pollTimer = setInterval(async () => {
-    if (sessionId !== activeSessionId || !cdpWs?.isOpen()) {
-      if (sessionId !== activeSessionId) stopPoll()
+    if (sessionId !== activeSessionId) {
+      stopPoll()
+      return
+    }
+    if (!cdpWs?.isOpen() || !browserProc) {
+      if (!quitting && wantPlaying && !endedEmitted && !streamRecovering) {
+        void recoverInterruptedStream(sessionId, 'Фоновый плеер Spotify остановлен')
+      }
       return
     }
     try {
@@ -796,6 +999,7 @@ function startPoll(sessionId: number): void {
         ppLabel: string | null
         adShowing: boolean
         unavailPage: boolean
+        repeatState: string | null
       }>(`(() => {
         document.getElementById('onetrust-consent-sdk')?.remove();
         const m = window.__lpGetActiveMedia?.();
@@ -803,12 +1007,21 @@ function startPoll(sessionId: number): void {
         const barText = (bar?.textContent || '').trim();
         const hasAdEl = Boolean(document.querySelector('[data-testid="ad-slot-container"], [data-testid="ad-break-indicator"], [data-testid="context-item-info-ad"], a[href*="/ad/"]'));
         const adShowing = hasAdEl || (/\\b(reklama|реклама|advertisement|sponsored)\\b/i.test(barText) && !document.querySelector('[data-testid="now-playing-bar"] a[href*="/album/"]'));
+        const switching = Boolean(window.__lpSwitching);
         window.__lpVol = adShowing ? 0 : ${desiredVolume};
-        window.__lpFadeMul = adShowing ? 0 : 1;
+        window.__lpFadeMul = (adShowing || switching) ? 0 : 1;
+        window.__lpSpeed = ${desiredSpeed};
         if (m) {
-          if (adShowing) {
+          try {
+            m.preservesPitch = false;
+            if ('webkitPreservesPitch' in m) m.webkitPreservesPitch = false;
+            const targetRate = adShowing ? 1 : ${desiredSpeed};
+            if (Math.abs(m.playbackRate - targetRate) > 0.005) m.playbackRate = targetRate;
+          } catch {}
+          if (adShowing || switching) {
             m.muted = true;
             m.volume = 0;
+            if (switching) m.pause();
           } else {
             if (Math.abs(m.volume - ${desiredVolume}) > 0.005) m.volume = ${desiredVolume};
             if (m.muted && ${desiredVolume} > 0.0001) m.muted = false;
@@ -823,6 +1036,7 @@ function startPoll(sessionId: number): void {
           .filter(Boolean);
         const fd = document.querySelector('[data-testid="playback-duration"]')?.textContent || '';
         const ppLabel = document.querySelector('[data-testid="control-button-playpause"]')?.getAttribute('aria-label') || null;
+        const repeatState = document.querySelector('[data-testid="control-button-repeat"]')?.getAttribute('aria-checked') || null;
         const mainText = (document.querySelector('main')?.innerText || '').slice(0, 600);
         const mainBtn = document.querySelector('main [data-testid="action-bar-row"] [data-testid="play-button"]');
         const btnDisabled = Boolean(mainBtn && (mainBtn.disabled || mainBtn.getAttribute('aria-disabled') === 'true'));
@@ -839,11 +1053,26 @@ function startPoll(sessionId: number): void {
           sig: links.join('|') + '|' + fd,
           ppLabel,
           adShowing,
-          unavailPage
+          unavailPage,
+          repeatState
         };
       })()`)
 
       if (sessionId !== activeSessionId) return
+
+      // Ensure Spotify's own Repeat is OFF so tracks never loop indefinitely inside Chrome
+      if (state.repeatState && state.repeatState !== 'false' && Date.now() - lastRepeatFixAt > 1500) {
+        lastRepeatFixAt = Date.now()
+        void evalPage(
+          `(() => {
+            if (window.__lpCmd) {
+              void window.__lpCmd({ endpoint: 'set_repeat', repeating_context: false, repeating_track: false });
+            }
+            const r = document.querySelector('[data-testid="control-button-repeat"]');
+            if (r && r.getAttribute('aria-checked') !== 'false') r.click();
+          })()`
+        ).catch(() => {})
+      }
 
       // Skip audio ads immediately by reloading the track cleanly while muted
       if (state.adShowing && activeTrackId && Date.now() - adRecoveryAt > 4000) {
@@ -859,19 +1088,36 @@ function startPoll(sessionId: number): void {
         return
       }
 
-      const switchedDiffTrack =
-        prevTrackId &&
+      const stillOldTrack =
+        Boolean(prevTrackId) &&
         prevTrackId !== activeTrackId &&
         !readyEmitted &&
-        state.sig === prevTrackSig &&
-        state.src === prevMediaSrc
-      if (switchedDiffTrack) {
+        (state.sig === '|' ||
+          state.sig === '' ||
+          (Boolean(prevTrackSig) && state.sig === prevTrackSig) ||
+          (Boolean(prevMediaSrc) && state.src === prevMediaSrc && state.currentTime > 1.5))
+      if (stillOldTrack) {
         if (Date.now() - pollStartedAt > 6500 && recoveryTriedForSession !== sessionId) {
           recoveryTriedForSession = sessionId
           stopPoll()
           void reloadAndPlayCurrentTrack(sessionId)
         }
         return
+      }
+
+      // New track started in now-playing-bar or got a fresh media src: clear switching mute lock
+      if (!readyEmitted) {
+        await evalPage(
+          `if (window.__lpSwitching) {
+            window.__lpSwitching = false;
+            window.__lpFadeMul = 1;
+            const m = window.__lpGetActiveMedia?.();
+            if (m) {
+              window.__lpApplyVol?.(m);
+              if (${desiredVolume} > 0.0001) m.muted = false;
+            }
+          }`
+        ).catch(() => {})
       }
 
       // Startup watchdog: if Spotify UI got stuck without starting playback after 7.5s, reload once cleanly
@@ -889,21 +1135,38 @@ function startPoll(sessionId: number): void {
         }
       }
 
-      if (
+      // Proactive end-of-track cutoff + wrap-around/context-switch guard so Spotify
+      // never bursts into the next album track or loops on repeat before Latency switches.
+      const nearCutoff =
+        readyEmitted &&
+        lastDuration > 20 &&
+        state.hasMedia &&
+        state.currentTime >= lastDuration - 0.24
+      const wrappedToStart =
         readyEmitted &&
         wasNearEnd &&
-        startTrackSignature &&
-        state.sig &&
+        lastDuration > 20 &&
+        lastKnownTime > lastDuration - 5 &&
+        state.currentTime < 3
+      const contextSwitchedAtEnd =
+        readyEmitted &&
+        wasNearEnd &&
+        Boolean(startTrackSignature) &&
+        Boolean(state.sig) &&
         state.sig !== startTrackSignature
-      ) {
-        if (!endedEmitted) {
-          endedEmitted = true
-          wantPlaying = false
-          await evalPage(
-            `window.__lpSpHandlers?.pause?.({}); window.__lpGetActiveMedia?.()?.pause();`
-          ).catch(() => {})
-          emit({ sessionId, type: 'ended' })
-        }
+
+      if (readyEmitted && !endedEmitted && (state.ended || nearCutoff || wrappedToStart || contextSwitchedAtEnd)) {
+        endedEmitted = true
+        wantPlaying = false
+        await evalPage(
+          `(() => {
+            window.__lpFadeMul = 0;
+            const m = window.__lpGetActiveMedia?.();
+            if (m) { m.muted = true; m.volume = 0; m.pause(); }
+            window.__lpSpHandlers?.pause?.({});
+          })()`
+        ).catch(() => {})
+        emit({ sessionId, type: 'ended' })
         stopPoll()
         return
       }
@@ -942,17 +1205,10 @@ function startPoll(sessionId: number): void {
         void pushMirrorMetadataToPage()
         emit({ sessionId, type: 'playing', playing: playingNow })
       }
-
-      if (state.ended && !endedEmitted && readyEmitted) {
-        endedEmitted = true
-        wantPlaying = false
-        emit({ sessionId, type: 'ended' })
-        stopPoll()
-      }
     } catch {
       /* page navigating — retry on next tick */
     }
-  }, 150)
+  }, 100)
 }
 
 export function warmup(): void {
@@ -971,6 +1227,18 @@ export function warmup(): void {
 }
 
 async function navigateAndStartTrack(sessionId: number, bare: string, forceReload = false): Promise<void> {
+  if (sessionId !== activeSessionId || quitting) return
+  const prevMainSig = await evalPage<string>(
+    `(() => {
+      const h1 = document.querySelector('main h1')?.textContent || '';
+      const links = Array.from(document.querySelectorAll('main a[href*="/track/"], main a[href*="/album/"]'))
+        .slice(0, 3)
+        .map(a => a.getAttribute('href') || '')
+        .join(',');
+      return h1 + '|' + links;
+    })()`
+  ).catch(() => '')
+
   const curUrl = await evalPage<string>('location.href').catch(() => '')
   if (!forceReload && curUrl.startsWith('https://open.spotify.com')) {
     if (!curUrl.includes(bare)) {
@@ -1003,7 +1271,7 @@ async function navigateAndStartTrack(sessionId: number, bare: string, forceReloa
   }
   if (sessionId !== activeSessionId) return
 
-  // Wait cleanly for target controls / row to mount (120ms steps)
+  // Wait cleanly for target controls / row to mount — never confuse stale <main> from previous track
   for (let i = 0; i < 40; i++) {
     if (sessionId !== activeSessionId) return
     await new Promise((r) => setTimeout(r, 120))
@@ -1012,9 +1280,20 @@ async function navigateAndStartTrack(sessionId: number, bare: string, forceReloa
         document.getElementById('onetrust-accept-btn-handler')?.click();
         document.getElementById('onetrust-consent-sdk')?.remove();
         if (!location.href.includes(${JSON.stringify(bare)})) return false;
-        const hasMain = Boolean(document.querySelector('main [data-testid="action-bar-row"] [data-testid="play-button"]'));
         const hasRow = Boolean(document.querySelector('[data-testid="tracklist-row"] a[href*="${bare}"]'));
-        return hasMain || hasRow;
+        if (hasRow) return true;
+        const h1 = document.querySelector('main h1')?.textContent || '';
+        const links = Array.from(document.querySelectorAll('main a[href*="/track/"], main a[href*="/album/"]'))
+          .slice(0, 3)
+          .map(a => a.getAttribute('href') || '')
+          .join(',');
+        const curMainSig = h1 + '|' + links;
+        const mainChanged = !${JSON.stringify(prevMainSig)} || curMainSig !== ${JSON.stringify(prevMainSig)};
+        const hasMain = Boolean(document.querySelector('main [data-testid="action-bar-row"] [data-testid="play-button"]'));
+        if (location.pathname.includes('/track/') && mainChanged && hasMain) return true;
+        const mainText = (document.querySelector('main')?.innerText || '').slice(0, 500);
+        if (mainChanged && /трек недоступен|song is unavailable|track is unavailable/i.test(mainText)) return true;
+        return location.pathname.includes('/album/') && mainChanged;
       })()`
     ).catch(() => false)
     if (ready) break
@@ -1034,10 +1313,14 @@ async function navigateAndStartTrack(sessionId: number, bare: string, forceReloa
       let row = findRow();
       if (!row && location.pathname.includes('/album/')) {
         const scroller = document.querySelector('main [data-overlayscrollbars-viewport], main')?.closest('[data-overlayscrollbars-viewport]') || document.querySelector('main');
-        for (let step = 0; step < 8 && !row; step++) {
+        let lastTop = -1;
+        for (let step = 0; step < 25 && !row; step++) {
+          const curTop = scroller ? scroller.scrollTop : window.scrollY;
+          if (curTop === lastTop && step > 1) break;
+          lastTop = curTop;
           if (scroller) scroller.scrollBy(0, 600);
           else window.scrollBy(0, 600);
-          await new Promise(r => setTimeout(r, 40));
+          await new Promise(r => setTimeout(r, 50));
           row = findRow();
         }
       }
@@ -1051,12 +1334,15 @@ async function navigateAndStartTrack(sessionId: number, bare: string, forceReloa
           return 'row-play';
         }
       }
-      const mb = document.querySelector('main [data-testid="action-bar-row"] [data-testid="play-button"]');
-      if (mb) {
-        if (mb.disabled || mb.getAttribute('aria-disabled') === 'true') return 'unavailable';
-        const lbl = mb.getAttribute('aria-label') || '';
-        if (!/пауза|pause/i.test(lbl)) mb.click();
-        return 'main-play';
+      // On /album/ pages never fall back to album-level play button (that would play track #1!)
+      if (!location.pathname.includes('/album/')) {
+        const mb = document.querySelector('main [data-testid="action-bar-row"] [data-testid="play-button"]');
+        if (mb) {
+          if (mb.disabled || mb.getAttribute('aria-disabled') === 'true') return 'unavailable';
+          const lbl = mb.getAttribute('aria-label') || '';
+          if (!/пауза|pause/i.test(lbl)) mb.click();
+          return 'main-play';
+        }
       }
       const mainText = (document.querySelector('main')?.innerText || '').slice(0, 500);
       if (/трек недоступен|song is unavailable|track is unavailable/i.test(mainText)) return 'unavailable';
@@ -1072,12 +1358,19 @@ async function navigateAndStartTrack(sessionId: number, bare: string, forceReloa
 
   startPoll(sessionId)
 
-  // Quick unpause nudge if Spotify Web Connect queued the track paused
+  // Quick unpause nudge ONLY after Spotify switched away from the previous track's bar/media
   for (let i = 0; i < 6; i++) {
     await new Promise((r) => setTimeout(r, 320))
     if (sessionId !== activeSessionId || !wantPlaying || readyEmitted) break
     await evalPage(
       `(() => {
+        const links = Array.from(document.querySelectorAll('[data-testid="now-playing-bar"] a[href]'))
+          .map(a => (a.textContent || '').trim()).filter(Boolean);
+        const fd = document.querySelector('[data-testid="playback-duration"]')?.textContent || '';
+        const curSig = links.join('|') + '|' + fd;
+        if (${JSON.stringify(prevTrackId && prevTrackId !== bare ? prevTrackSig : '')} && curSig === ${JSON.stringify(prevTrackSig)}) {
+          return false;
+        }
         const m = window.__lpGetActiveMedia?.();
         if (m && !m.paused && m.currentTime > 0.15) return true;
         if (window.__lpSpHandlers?.play) {
@@ -1130,29 +1423,44 @@ export async function playTrack(
   startTrackSignature = ''
   ignoreTimeUntil = 0
   recoveryTriedForSession = 0
+  streamRecoverCount = 0
 
-  await ensureReady()
-  if (sessionId !== activeSessionId) return
+  const run = async (): Promise<void> => {
+    if (sessionId !== activeSessionId || quitting) return
+    await ensureReady()
+    if (sessionId !== activeSessionId || quitting) return
 
-  // Capture old media src/signature & pause lingering track before switching
-  const prevSnap = await evalPage<{ sig: string; src: string }>(
-    `(() => {
-      window.__lpVol = ${desiredVolume};
-      window.__lpFadeMul = 1;
-      const m = window.__lpGetActiveMedia?.();
-      const src = m ? (m.currentSrc || m.src || '') : '';
-      if (m) { m.volume = ${desiredVolume}; m.pause(); }
-      window.__lpSpHandlers?.pause?.({});
-      const links = Array.from(document.querySelectorAll('[data-testid="now-playing-bar"] a[href]'))
-        .map(a => (a.textContent || '').trim()).filter(Boolean);
-      const fd = document.querySelector('[data-testid="playback-duration"]')?.textContent || '';
-      return { sig: links.join('|') + '|' + fd, src };
-    })()`
-  ).catch(() => ({ sig: '', src: '' }))
-  if (prevSnap?.sig) prevTrackSig = prevSnap.sig
-  if (prevSnap?.src) prevMediaSrc = prevSnap.src
+    await syncVolumeSeedScript()
 
-  await navigateAndStartTrack(sessionId, bare, false)
+    // Capture old media src/signature, mute & pause lingering track before switching
+    const prevSnap = await evalPage<{ sig: string; src: string }>(
+      `(() => {
+        window.__lpVol = ${desiredVolume};
+        window.__lpFadeMul = 0;
+        window.__lpSwitching = ${prevTrackId && prevTrackId !== bare ? 'true' : 'false'};
+        for (const el of window.__lpMedia || []) {
+          try { el.muted = true; el.volume = 0; el.pause(); } catch {}
+        }
+        const m = window.__lpGetActiveMedia?.();
+        const src = m ? (m.currentSrc || m.src || '') : '';
+        if (m) { m.muted = true; m.volume = 0; m.pause(); }
+        window.__lpSpHandlers?.pause?.({});
+        const links = Array.from(document.querySelectorAll('[data-testid="now-playing-bar"] a[href]'))
+          .map(a => (a.textContent || '').trim()).filter(Boolean);
+        const fd = document.querySelector('[data-testid="playback-duration"]')?.textContent || '';
+        return { sig: links.join('|') + '|' + fd, src };
+      })()`
+    ).catch(() => ({ sig: '', src: '' }))
+    if (sessionId !== activeSessionId || quitting) return
+    if (prevSnap?.sig) prevTrackSig = prevSnap.sig
+    if (prevSnap?.src) prevMediaSrc = prevSnap.src
+
+    await navigateAndStartTrack(sessionId, bare, false)
+  }
+
+  const next = navChain.then(run, run)
+  navChain = next.catch(() => {})
+  await next
 }
 
 export async function play(sessionId: number): Promise<void> {
@@ -1235,7 +1543,34 @@ export async function seek(sessionId: number, sec: number): Promise<void> {
 export async function setVolume(sessionId: number, vol: number): Promise<void> {
   if (sessionId !== activeSessionId) return
   desiredVolume = clamp01(Number(vol) || 0)
+  await syncVolumeSeedScript()
   await syncVolumeInPage(desiredVolume, 1)
+}
+
+export async function setSpeed(speed: number): Promise<void> {
+  const s = Number.isFinite(speed) ? Math.min(2.0, Math.max(0.5, Math.round(speed * 20) / 20)) : 1
+  desiredSpeed = s
+  if (!cdpWs?.isOpen()) return
+  await evalPage(
+    `(() => {
+      window.__lpSpeed = ${s};
+      for (const el of window.__lpMedia || []) {
+        try {
+          el.preservesPitch = false;
+          if ('webkitPreservesPitch' in el) el.webkitPreservesPitch = false;
+          el.playbackRate = ${s};
+        } catch {}
+      }
+      const m = window.__lpGetActiveMedia?.();
+      if (m) {
+        try {
+          m.preservesPitch = false;
+          if ('webkitPreservesPitch' in m) m.webkitPreservesPitch = false;
+          m.playbackRate = ${s};
+        } catch {}
+      }
+    })()`
+  ).catch(() => {})
 }
 
 export async function stop(sessionId?: number): Promise<void> {

@@ -155,6 +155,48 @@ function updateTrackMeta(updated: Track): { likes: Track[]; playlists: Playlist[
   savePlaylists(nextPls)
   return { likes: nextLikes, playlists: nextPls }
 }
+function clearAltSourcesLocal(
+  scope:
+    | { kind: 'all' }
+    | { kind: 'likes' }
+    | { kind: 'playlist'; playlistId: string }
+    | { kind: 'trackIds'; trackIds: string[] }
+): { likes: Track[]; playlists: Playlist[] } {
+  const stripTracks = (tracks: Track[], ids?: Set<string>): Track[] =>
+    tracks.map((t) => {
+      if (!t.altSource) return t
+      if (ids && !ids.has(t.id)) return t
+      const copy = { ...t }
+      delete copy.altSource
+      return copy
+    })
+
+  if (scope.kind === 'all') {
+    const nextLikes = stripTracks(getLikes())
+    const nextPls = getPlaylists().map((p) => ({ ...p, tracks: stripTracks(p.tracks) }))
+    write(LIKES_KEY, nextLikes)
+    savePlaylists(nextPls)
+    return { likes: nextLikes, playlists: nextPls }
+  }
+  if (scope.kind === 'likes') {
+    const nextLikes = stripTracks(getLikes())
+    write(LIKES_KEY, nextLikes)
+    return { likes: nextLikes, playlists: getPlaylists() }
+  }
+  if (scope.kind === 'playlist') {
+    const nextPls = getPlaylists().map((p) =>
+      p.id === scope.playlistId ? { ...p, tracks: stripTracks(p.tracks) } : p
+    )
+    savePlaylists(nextPls)
+    return { likes: getLikes(), playlists: nextPls }
+  }
+  const ids = new Set(scope.trackIds)
+  const nextLikes = stripTracks(getLikes(), ids)
+  const nextPls = getPlaylists().map((p) => ({ ...p, tracks: stripTracks(p.tracks, ids) }))
+  write(LIKES_KEY, nextLikes)
+  savePlaylists(nextPls)
+  return { likes: nextLikes, playlists: nextPls }
+}
 
 // --- playlists -----------------------------------------------------------------
 function getPlaylists(): Playlist[] {
@@ -332,6 +374,10 @@ const api = {
   spIsAuthed: (): Promise<boolean> => sp.isAuthed(),
   spMyLikes: (): Promise<Track[]> => sp.myLikes(),
   spMyPlaylists: (): Promise<Album[]> => sp.myPlaylists(),
+  spImportPlaylist: (
+    urlOrId: string
+  ): Promise<{ id: string; title: string; cover?: string; tracks: Track[] } | null> =>
+    sp.fetchPublicPlaylist(urlOrId),
   spSetLike: (trackId: string, liked: boolean): Promise<boolean> => sp.setLike(trackId, liked),
   spResolveCrossSource: (track: Track, mode: SpotifyStreamSource): Promise<Track | null> =>
     cross.resolveSpotifyCrossSourceStreamTrack(track, mode),
@@ -426,12 +472,29 @@ const api = {
     refreshLikesAvailability(fresh),
   updateTrackMeta: async (track: Track): Promise<{ likes: Track[]; playlists: Playlist[] }> =>
     updateTrackMeta(track),
+  clearAltSources: async (
+    scope:
+      | { kind: 'all' }
+      | { kind: 'likes' }
+      | { kind: 'playlist'; playlistId: string }
+      | { kind: 'trackIds'; trackIds: string[] }
+  ): Promise<{ likes: Track[]; playlists: Playlist[] }> => clearAltSourcesLocal(scope),
   removeProviderLikes: async (provider: string): Promise<Track[]> => removeProviderLikes(provider),
   getPlaylists: async (): Promise<Playlist[]> => getPlaylists(),
-  createPlaylist: async (name: string, originProvider?: Track['providerId']): Promise<Playlist[]> =>
+  createPlaylist: async (
+    name: string,
+    originProvider?: Track['providerId'],
+    cover?: string
+  ): Promise<Playlist[]> =>
     savePlaylists([
       ...getPlaylists(),
-      { id: newId(), name, tracks: [], ...(originProvider ? { originProvider } : {}) }
+      {
+        id: newId(),
+        name,
+        tracks: [],
+        ...(originProvider ? { originProvider } : {}),
+        ...(cover ? { cover } : {})
+      }
     ]),
   renamePlaylist: async (id: string, name: string): Promise<Playlist[]> =>
     savePlaylists(getPlaylists().map((p) => (p.id === id ? { ...p, name } : p))),
@@ -563,6 +626,8 @@ type DesktopOnly =
   | 'relaunchApp' // …and the relaunch that block gates on
   | 'setGlobalHotkeys' // Hotkeys block (Settings) + App.tsx's global listener
   | 'onHotkeyTrigger'
+  | 'getWindowZoom' // Desktop proportional window scaling (Electron zoomFactor)
+  | 'onWindowZoom'
   | 'setAutoWindowScale' // Desktop proportional window scaling (Electron zoomFactor)
   | 'getRoutingConfig' // Desktop Chromium/Electron proxy + Yandex bypass rules
   | 'setRoutingConfig'
@@ -577,7 +642,10 @@ type DesktopOnly =
   | 'ytmWebPause'
   | 'ytmWebSeek'
   | 'ytmWebSetVolume'
+  | 'ytmWebSetSpeed'
   | 'ytmWebStop'
+  | 'ytmWebSetEq'
+  | 'onYtmLevels'
   | 'ytmShowPlayerWindow'
   | 'onYtmPlayerEvent'
   | 'onSmtcAction'
@@ -588,6 +656,7 @@ type DesktopOnly =
   | 'spWebPause'
   | 'spWebSeek'
   | 'spWebSetVolume'
+  | 'spWebSetSpeed'
   | 'spWebStop'
   | 'onSpPlayerEvent'
 

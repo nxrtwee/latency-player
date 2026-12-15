@@ -31,7 +31,7 @@ export function setSpotifyStreamMode(mode: SpotifyStreamSource): void {
 }
 
 function createNativeSpotifyHandle(track: Track, cb: PlaybackCallbacks): PlaybackHandle {
-  return createWebBridgePlayback(
+  const h = createWebBridgePlayback(
     'Spotify',
     track.uri,
     {
@@ -40,11 +40,13 @@ function createNativeSpotifyHandle(track: Track, cb: PlaybackCallbacks): Playbac
       pause: window.api.spWebPause,
       seek: window.api.spWebSeek,
       setVolume: window.api.spWebSetVolume,
+      setSpeed: window.api.spWebSetSpeed,
       stop: window.api.spWebStop,
       onEvent: window.api.onSpPlayerEvent
     },
     cb
   )
+  return { ...h, externalAudio: true }
 }
 
 const delegateProviders: Partial<Record<ProviderId, PlaybackProvider>> = {
@@ -77,6 +79,7 @@ export const spotifyProvider: PlaybackProvider = {
     let normDb = 0
     let fadeVal = 1
     let fadeRamp: number | undefined
+    let speedVal = 1
     let pendingSeek: number | null = null
 
     const attachInner = (h: PlaybackHandle): void => {
@@ -84,6 +87,7 @@ export const spotifyProvider: PlaybackProvider = {
       h.setVolume(vol)
       h.setNormalization(normDb)
       h.setFade(fadeVal, fadeRamp)
+      if (speedVal !== 1) h.setSpeed?.(speedVal)
       if (pendingSeek != null) {
         const s = pendingSeek
         pendingSeek = null
@@ -136,6 +140,9 @@ export const spotifyProvider: PlaybackProvider = {
       get canOverlap(): boolean {
         return inner ? inner.canOverlap !== false : false
       },
+      get externalAudio(): boolean {
+        return inner ? Boolean(inner.externalAudio) : true
+      },
       play() {
         wantPlay = true
         if (inner) inner.play()
@@ -164,6 +171,10 @@ export const spotifyProvider: PlaybackProvider = {
         fadeVal = value
         fadeRamp = rampSec
         inner?.setFade(value, rampSec)
+      },
+      setSpeed(speed: number) {
+        speedVal = speed
+        inner?.setSpeed?.(speed)
       },
       destroy() {
         destroyed = true

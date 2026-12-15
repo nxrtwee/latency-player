@@ -66,11 +66,48 @@ function buildFallbackRequest(hint: CoverFallbackHint): CoverFallbackRequest | n
 
 const fallbackCache = new Map<string, Promise<string | null>>()
 const resolvedFallbackUrls = new Map<string, string | null>()
+const loadedSpotifyUrls = new Set<string>()
+const failedSpotifyUrls = new Set<string>()
 const coverListeners = new Set<() => void>()
 
 let scdnDegradedUntil = 0
 let scdnProbePromise: Promise<boolean> | null = null
 let scdnProbeTs = 0
+let lastSpSuccessAt = 0
+let spErrorStreak = 0
+let loadCaptureInstalled = false
+
+function recordSpotifyImageSuccess(url: string): void {
+  if (!url) return
+  if (loadedSpotifyUrls.size > 2000) loadedSpotifyUrls.clear()
+  loadedSpotifyUrls.add(url)
+  failedSpotifyUrls.delete(url)
+  lastSpSuccessAt = Date.now()
+  spErrorStreak = 0
+  if (scdnDegradedUntil > 0) {
+    scdnDegradedUntil = 0
+    notifyCoverListeners()
+  }
+}
+
+function ensureSpotifyLoadCapture(): void {
+  if (loadCaptureInstalled || typeof document === 'undefined') return
+  loadCaptureInstalled = true
+  document.addEventListener(
+    'load',
+    (ev) => {
+      const target = ev.target
+      if (!(target instanceof HTMLImageElement)) return
+      if (target.dataset.fbStep === 'ym') return
+      const src = target.getAttribute('src') || target.currentSrc || ''
+      if (isSpotifyCdnUrl(src)) {
+        target.dataset.spLoaded = '1'
+        recordSpotifyImageSuccess(src)
+      }
+    },
+    true
+  )
+}
 
 function notifyCoverListeners(): void {
   for (const fn of coverListeners) {
@@ -87,6 +124,7 @@ export function isSpotifyCdnDegraded(): boolean {
 }
 
 export function markSpotifyCdnDegraded(): void {
+  if (Date.now() - lastSpSuccessAt < 10_000) return
   const was = isSpotifyCdnDegraded()
   scdnDegradedUntil = Date.now() + 90_000
   if (!was) notifyCoverListeners()
@@ -95,9 +133,14 @@ export function markSpotifyCdnDegraded(): void {
 /**
  * Fast reachability probe for Spotify's image CDN (`i.scdn.co`) so clients without
  * VPN don't hang 20-30s per image waiting for TCP/TLS timeout before switching to
- * Yandex fallback covers. Cached for 90s.
+ * Yandex fallback covers. Cached for 90s; immediately yields true if a Spotify
+ * image recently loaded successfully.
  */
 export function probeSpotifyCdn(): Promise<boolean> {
+  if (Date.now() - lastSpSuccessAt < 30_000) {
+    scdnDegradedUntil = 0
+    return Promise.resolve(true)
+  }
   if (isSpotifyCdnDegraded()) return Promise.resolve(false)
   if (Date.now() - scdnProbeTs < 90_000 && scdnProbePromise) return scdnProbePromise
   scdnProbeTs = Date.now()
@@ -108,9 +151,13 @@ export function probeSpotifyCdn(): Promise<boolean> {
       if (settled) return
       settled = true
       ctrl?.abort()
+      if (Date.now() - lastSpSuccessAt < 10_000) {
+        resolve(true)
+        return
+      }
       markSpotifyCdnDegraded()
       resolve(false)
-    }, 1500)
+    }, 4500)
     fetch('https://i.scdn.co/favicon.ico', {
       method: 'HEAD',
       mode: 'no-cors',
@@ -120,12 +167,18 @@ export function probeSpotifyCdn(): Promise<boolean> {
         if (settled) return
         settled = true
         clearTimeout(timer)
+        scdnDegradedUntil = 0
+        spErrorStreak = 0
         resolve(true)
       })
       .catch(() => {
         if (settled) return
         settled = true
         clearTimeout(timer)
+        if (Date.now() - lastSpSuccessAt < 10_000) {
+          resolve(true)
+          return
+        }
         markSpotifyCdnDegraded()
         resolve(false)
       })
@@ -187,7 +240,18 @@ export function handleCoverError(
   }
 
   const isSpImg = isSpotifyImageSource(src, hint)
-  if (isSpImg) markSpotifyCdnDegraded()
+  if (isSpImg) {
+    if (src) {
+      if (failedSpotifyUrls.size > 1000) failedSpotifyUrls.clear()
+      failedSpotifyUrls.add(src)
+      loadedSpotifyUrls.delete(src)
+    }
+    spErrorStreak++
+    // Only mark the entire CDN degraded after consecutive failures with no recent successes
+    if (spErrorStreak >= 3 && Date.now() - lastSpSuccessAt > 10_000) {
+      markSpotifyCdnDegraded()
+    }
+  }
 
   const hasMedia =
     typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent)
@@ -248,11 +312,17 @@ export function handleCoverError(
  * to cached/resolved Yandex covers without waiting for slow per-image timeouts.
  */
 export function useCover(track?: Track | null): string | undefined {
+  ensureSpotifyLoadCapture()
   const custom = usePlayer((s) => (track ? s.customCovers[track.id] : undefined))
   const [, setTick] = useState(0)
 
+  const primary = track ? upgradeCoverUrl(track.artwork) : undefined
+  const alreadyLoaded = Boolean(primary && loadedSpotifyUrls.has(primary))
+  const explicitFailed = Boolean(primary && failedSpotifyUrls.has(primary))
+
   const needsSpotifyFallback =
     !custom &&
+    !alreadyLoaded &&
     track?.providerId === 'spotify' &&
     isSpotifyCdnUrl(track.artwork) &&
     typeof window !== 'undefined' &&
@@ -267,32 +337,42 @@ export function useCover(track?: Track | null): string | undefined {
     const bump = (): void => setTick((n) => (n + 1) % 1_000_000)
     coverListeners.add(bump)
     if (resolvedFallbackUrls.get(reqKey) === undefined) {
-      if (isSpotifyCdnDegraded()) {
+      if (explicitFailed || (isSpotifyCdnDegraded() && Date.now() - lastSpSuccessAt > 10_000)) {
         void lookupYandexFallback(reqKey, req)
-      } else {
+      } else if (Date.now() - lastSpSuccessAt > 10_000) {
         void probeSpotifyCdn().then((ok) => {
-          if (!ok) void lookupYandexFallback(reqKey, req)
+          if (!ok && (!primary || !loadedSpotifyUrls.has(primary))) {
+            void lookupYandexFallback(reqKey, req)
+          }
         })
       }
     }
     return () => {
       coverListeners.delete(bump)
     }
-  }, [needsSpotifyFallback, reqKey])
+  }, [needsSpotifyFallback, reqKey, explicitFailed, primary])
 
   if (!track) return undefined
   if (custom) return custom
-  if (cachedFallback && isSpotifyCdnDegraded()) return cachedFallback
-  return upgradeCoverUrl(track.artwork)
+  if (alreadyLoaded) return primary
+  if (cachedFallback && (explicitFailed || isSpotifyCdnDegraded())) return cachedFallback
+  return primary
 }
 
 /** Non-reactive resolver for places that already have customCovers in hand. */
 export function coverOf(track: Track, customCovers: Record<string, string>): string | undefined {
+  ensureSpotifyLoadCapture()
   const custom = customCovers[track.id]
   if (custom) return custom
-  if (track.providerId === 'spotify' && isSpotifyCdnUrl(track.artwork) && isSpotifyCdnDegraded()) {
+  const primary = upgradeCoverUrl(track.artwork)
+  if (primary && loadedSpotifyUrls.has(primary)) return primary
+  if (
+    track.providerId === 'spotify' &&
+    isSpotifyCdnUrl(track.artwork) &&
+    ((primary && failedSpotifyUrls.has(primary)) || isSpotifyCdnDegraded())
+  ) {
     const fb = getCachedTrackCoverFallback(track)
     if (fb) return fb
   }
-  return upgradeCoverUrl(track.artwork)
+  return primary
 }

@@ -104,7 +104,10 @@ export function TrackList(): JSX.Element {
   const canCustomizeCover =
     !!tabKey && ['likes', 'recent', 'local', 'offline', 'playlist'].includes(source)
   const customTabCover = customTabCovers[tabKey]
-  const headerCover = customTabCover ?? list.find((t) => t.artwork)?.artwork
+  const headerCover =
+    customTabCover ??
+    (source === 'playlist' ? selectedPlaylist?.cover : undefined) ??
+    list.find((t) => t.artwork)?.artwork
   const totalSec = list.reduce((sum, t) => sum + (t.durationSec ?? 0), 0)
 
   // "Download all" state: streaming tracks not yet cached are downloadable; local

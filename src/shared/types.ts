@@ -93,4 +93,6 @@ export interface Playlist {
   tracks: Track[]
   /** Service this playlist was created/imported from, when service-scoped. */
   originProvider?: ProviderId
+  /** Optional cover image URL (e.g. imported Spotify playlist artwork). */
+  cover?: string
 }

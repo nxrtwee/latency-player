@@ -30,6 +30,8 @@ export interface PlaybackHandle {
    * the user volume. Drives smooth track-to-track transitions.
    */
   setFade: (value: number, rampSec?: number) => void
+  /** Smooth varispeed playback rate (e.g. 0.50..2.00; 1.0 = normal). */
+  setSpeed?: (speed: number) => void
   /**
    * Whether a second handle from this provider can play AT THE SAME TIME as this
    * one. Default (undefined) is yes — every `<audio>`-based path makes one element
@@ -42,6 +44,12 @@ export interface PlaybackHandle {
    * out, switch, then fade in instead of overlapping the two.
    */
   canOverlap?: boolean
+  /**
+   * True when audio is produced outside this renderer WebContents (e.g. headless
+   * Widevine Chrome for Spotify). Lets the desktop renderer hold a silent audio
+   * focus element so Windows SMTC displays Latency's metadata and controls.
+   */
+  externalAudio?: boolean
   /** Tear down resources (detach elements, stop network, etc.). */
   destroy: () => void
 }

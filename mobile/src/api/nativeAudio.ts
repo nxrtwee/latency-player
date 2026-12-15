@@ -21,6 +21,8 @@ export interface NativeAudioHandle {
   setVolume(volume: number): Promise<void>
   /** Natively fade volume towards target (0..1) over rampSec seconds in Swift. */
   setFade(target: number, rampSec?: number): Promise<void>
+  /** Smooth varispeed playback rate (e.g. 0.50..2.00; 1.0 = normal). */
+  setSpeed(speed: number): Promise<void>
   /** Push the 10-band EQ curve (dB per band) to the native tap filter. */
   setEq(gains: number[], enabled: boolean): Promise<void>
   /** Push the loudness-leveling config to the native tap (AGC + compressor). */
@@ -130,6 +132,9 @@ export function createNativeAudio(): NativeAudioHandle | null {
     async setVolume(volume: number) { if (!destroyed) send({ action: 'setVolume', volume }) },
     async setFade(target: number, rampSec = 0) {
       if (!destroyed) send({ action: 'fade', target, duration: rampSec })
+    },
+    async setSpeed(speed: number) {
+      if (!destroyed) send({ action: 'setSpeed', speed })
     },
     async setEq(gains: number[], enabled: boolean) { send({ action: 'setEq', gains, enabled }) },
     async setLeveler(enabled: boolean, target: number, strength: string) {

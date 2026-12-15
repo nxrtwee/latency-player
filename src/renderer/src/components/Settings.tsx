@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
-import { usePlayer } from '../store'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { usePlayer, type SpotifyConvertMode, type SpotifyConvertTarget } from '../store'
 import { useT } from '../i18n'
+import type { Album, Track } from '@shared/types'
 import { Toggle } from './Toggle'
 import { ColorPicker } from './ColorPicker'
 import { OverlayScrollbar } from './OverlayScrollbar'
@@ -191,6 +192,109 @@ export function Settings(): JSX.Element {
   const setAutoSource = usePlayer((s) => s.setAutoSource)
   const spotifyStreamSource = usePlayer((s) => s.spotifyStreamSource)
   const setSpotifyStreamSource = usePlayer((s) => s.setSpotifyStreamSource)
+  const likes = usePlayer((s) => s.likes)
+  const playlists = usePlayer((s) => s.playlists)
+  const spConversion = usePlayer((s) => s.spConversion)
+  const startSpotifyConversion = usePlayer((s) => s.startSpotifyConversion)
+  const cancelSpotifyConversion = usePlayer((s) => s.cancelSpotifyConversion)
+  const clearSpotifyConversionReport = usePlayer((s) => s.clearSpotifyConversionReport)
+  const openAltSourcePicker = usePlayer((s) => s.openAltSourcePicker)
+  const openPlaylist = usePlayer((s) => s.openPlaylist)
+  const clearAltSources = usePlayer((s) => s.clearAltSources)
+  const importSpotifyPlaylistByUrl = usePlayer((s) => s.importSpotifyPlaylistByUrl)
+
+  const [convScope, setConvScope] = useState<string>('likes')
+  const [convTarget, setConvTarget] = useState<SpotifyConvertTarget>('auto')
+  const [convMode, setConvMode] = useState<SpotifyConvertMode>('link')
+  const [convSkipLinked, setConvSkipLinked] = useState(true)
+  const [convCreatePl, setConvCreatePl] = useState(true)
+  const [convPlName, setConvPlName] = useState('')
+  const [spRemotePlaylists, setSpRemotePlaylists] = useState<Album[]>([])
+  const [spPlLoading, setSpPlLoading] = useState(false)
+  const [spImportUrl, setSpImportUrl] = useState('')
+  const [spImportingLink, setSpImportingLink] = useState(false)
+  const [spImportLinkMsg, setSpImportLinkMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [confirmClearAllLinks, setConfirmClearAllLinks] = useState(false)
+  const [showLinkedList, setShowLinkedList] = useState(false)
+  const [selectedUnlinkIds, setSelectedUnlinkIds] = useState<Set<string>>(() => new Set())
+
+  const spLikesCount = useMemo(
+    () => likes.filter((tr) => tr.providerId === 'spotify').length,
+    [likes]
+  )
+  const localSpPlaylists = useMemo(
+    () =>
+      playlists
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          count: p.tracks.filter((tr) => tr.providerId === 'spotify').length
+        }))
+        .filter((p) => p.count > 0),
+    [playlists]
+  )
+
+  const allLinkedTracks = useMemo(() => {
+    const seen = new Set<string>()
+    const out: Track[] = []
+    for (const tr of [...likes, ...playlists.flatMap((p) => p.tracks)]) {
+      if (tr.altSource && !seen.has(tr.id)) {
+        seen.add(tr.id)
+        out.push(tr)
+      }
+    }
+    return out
+  }, [likes, playlists])
+
+  const scopeLinkedTracks = useMemo(() => {
+    if (convScope === 'likes') return likes.filter((t) => Boolean(t.altSource))
+    if (convScope.startsWith('local:')) {
+      const pid = convScope.slice('local:'.length)
+      return (playlists.find((p) => p.id === pid)?.tracks || []).filter((t) =>
+        Boolean(t.altSource)
+      )
+    }
+    return allLinkedTracks
+  }, [convScope, likes, playlists, allLinkedTracks])
+
+  async function handleImportPublicPlaylist(): Promise<void> {
+    const raw = spImportUrl.trim()
+    if (!raw || spImportingLink) return
+    setSpImportingLink(true)
+    setSpImportLinkMsg(null)
+    try {
+      const created = await importSpotifyPlaylistByUrl(raw)
+      if (!created) {
+        setSpImportLinkMsg({ ok: false, text: t('spImportLinkErr') })
+        return
+      }
+      setSpImportUrl('')
+      setConvScope(`local:${created.id}`)
+      setSpImportLinkMsg({
+        ok: true,
+        text: t('spImportLinkOk')
+          .replace('{name}', created.name)
+          .replace('{n}', String(created.tracks.length))
+      })
+    } catch {
+      setSpImportLinkMsg({ ok: false, text: t('spImportLinkErr') })
+    } finally {
+      setSpImportingLink(false)
+    }
+  }
+
+  async function loadRemoteSpotifyPlaylists(): Promise<void> {
+    if (spPlLoading || typeof window.api?.spMyPlaylists !== 'function') return
+    setSpPlLoading(true)
+    try {
+      const list = await window.api.spMyPlaylists()
+      setSpRemotePlaylists(list)
+    } catch {
+      /* ignore */
+    } finally {
+      setSpPlLoading(false)
+    }
+  }
   const showSearchAlbums = usePlayer((s) => s.showSearchAlbums)
   const setShowSearchAlbums = usePlayer((s) => s.setShowSearchAlbums)
   const showSearchPlaylists = usePlayer((s) => s.showSearchPlaylists)
@@ -1099,6 +1203,444 @@ export function Settings(): JSX.Element {
               {spotifyStreamSource === 'yandex' && !ymAuth && (
                 <div className="alt-warn" style={{ marginTop: 6 }}>
                   {t('altYandexPreviewWarn')}
+                </div>
+              )}
+
+              {typeof window.api?.spResolveCrossSource === 'function' && (
+                <div className="sp-conv-box">
+                  <div className="sp-conv-head">
+                    <div>
+                      <span className="set-row-title">{t('spConvertTitle')}</span>
+                      <span className="set-row-sub">{t('spConvertSub')}</span>
+                    </div>
+                  </div>
+
+                  <div className="sp-conv-grid">
+                    <div className="set-row col">
+                      <span className="set-row-sub">{t('spConvertScope')}</span>
+                      <div style={{ display: 'flex', gap: 8, width: '100%', flexWrap: 'wrap' }}>
+                        <select
+                          className="set-input sp-conv-select"
+                          value={convScope}
+                          disabled={spConversion.running}
+                          onChange={(e) => setConvScope(e.target.value)}
+                        >
+                          <option value="likes">
+                            {t('spConvertLikes')} ({spLikesCount})
+                          </option>
+                          {localSpPlaylists.map((p) => (
+                            <option key={`local:${p.id}`} value={`local:${p.id}`}>
+                              {p.name} ({p.count})
+                            </option>
+                          ))}
+                          {spRemotePlaylists.map((p) => (
+                            <option key={`sp:${p.id}`} value={`sp:${p.id}`}>
+                              Spotify: {p.title}
+                              {p.trackCount ? ` (${p.trackCount})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                        {spAuth && typeof window.api?.spMyPlaylists === 'function' && (
+                          <button
+                            type="button"
+                            className="sync-btn ghost"
+                            disabled={spPlLoading || spConversion.running}
+                            onClick={() => void loadRemoteSpotifyPlaylists()}
+                          >
+                            {spPlLoading
+                              ? t('spConvertLoadingPlaylists')
+                              : t('spConvertLoadPlaylists')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="set-row">
+                      <span className="set-row-sub">{t('spConvertTarget')}</span>
+                      <div className="mix-toggle">
+                        {(
+                          [
+                            ['auto', t('spStreamAuto')],
+                            ['yandex', t('spStreamYm')],
+                            ['soundcloud', 'SC'],
+                            ['youtube', 'YT']
+                          ] as const
+                        ).map(([val, label]) => (
+                          <button
+                            key={val}
+                            type="button"
+                            disabled={spConversion.running}
+                            className={convTarget === val ? 'active' : ''}
+                            onClick={() => setConvTarget(val)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {convTarget === 'yandex' && !ymAuth && (
+                      <div className="alt-warn">{t('altYandexPreviewWarn')}</div>
+                    )}
+
+                    <div className="set-row">
+                      <span className="set-row-sub">{t('spConvertMode')}</span>
+                      <div className="mix-toggle">
+                        <button
+                          type="button"
+                          disabled={spConversion.running}
+                          className={convMode === 'link' ? 'active' : ''}
+                          onClick={() => setConvMode('link')}
+                        >
+                          {t('spConvertModeLink')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={spConversion.running}
+                          className={convMode === 'offline' ? 'active' : ''}
+                          onClick={() => setConvMode('offline')}
+                        >
+                          {t('spConvertModeOffline')}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="set-row">
+                      <span className="set-row-sub">{t('spConvertSkipLinked')}</span>
+                      <Toggle
+                        checked={convSkipLinked}
+                        onChange={(v) => {
+                          if (!spConversion.running) setConvSkipLinked(v)
+                        }}
+                      />
+                    </div>
+
+                    <div className="set-row">
+                      <span className="set-row-sub">{t('spConvertCreatePlaylist')}</span>
+                      <Toggle
+                        checked={convCreatePl}
+                        onChange={(v) => {
+                          if (!spConversion.running) setConvCreatePl(v)
+                        }}
+                      />
+                    </div>
+
+                    {convCreatePl && (
+                      <input
+                        className="set-input"
+                        disabled={spConversion.running}
+                        placeholder={t('spConvertPlaylistPlaceholder')}
+                        value={convPlName}
+                        onChange={(e) => setConvPlName(e.target.value)}
+                      />
+                    )}
+                  </div>
+
+                  <div className="sp-conv-actions">
+                    {spConversion.running ? (
+                      <button
+                        type="button"
+                        className="sync-btn ghost"
+                        onClick={() => cancelSpotifyConversion()}
+                      >
+                        {t('spConvertStop')}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="sync-btn primary"
+                        disabled={convScope === 'likes' && spLikesCount === 0}
+                        onClick={() =>
+                          void startSpotifyConversion({
+                            scope: convScope,
+                            target: convTarget,
+                            mode: convMode,
+                            skipLinked: convSkipLinked,
+                            createPlaylist: convCreatePl,
+                            playlistName:
+                              convPlName.trim() ||
+                              `${t('spConvertPlaylistPlaceholder')} (${
+                                convTarget === 'auto'
+                                  ? t('spStreamAuto')
+                                  : convTarget === 'yandex'
+                                    ? t('spStreamYm')
+                                    : convTarget === 'soundcloud'
+                                      ? 'SC'
+                                      : 'YT'
+                              })`
+                          })
+                        }
+                      >
+                        {t('spConvertStart')}
+                      </button>
+                    )}
+                    {!spConversion.running &&
+                      (spConversion.done > 0 || spConversion.skipped.length > 0) && (
+                        <button
+                          type="button"
+                          className="sync-btn ghost"
+                          onClick={() => clearSpotifyConversionReport()}
+                        >
+                          {t('clearBtn')}
+                        </button>
+                      )}
+                  </div>
+
+                  {(spConversion.running || spConversion.total > 0) && (
+                    <div className="sp-conv-status">
+                      <div className="sp-conv-bar">
+                        <div
+                          className="sp-conv-bar-fill"
+                          style={{
+                            width: `${
+                              spConversion.total > 0
+                                ? Math.round((spConversion.done / spConversion.total) * 100)
+                                : 0
+                            }%`
+                          }}
+                        />
+                      </div>
+                      <span className="set-row-sub">
+                        {spConversion.total === 0
+                          ? t('spConvertNoTracks')
+                          : t('spConvertProgress')
+                              .replace('{done}', String(spConversion.done))
+                              .replace('{total}', String(spConversion.total))
+                              .replace(
+                                '{linked}',
+                                String(spConversion.linked + spConversion.alreadyLinked)
+                              )
+                              .replace('{dl}', String(spConversion.downloaded))
+                              .replace('{skipped}', String(spConversion.skipped.length))}
+                      </span>
+                      {spConversion.createdPlaylistId && spConversion.createdPlaylistName && (
+                        <div className="sp-conv-pl-note">
+                          <span>
+                            {t('spConvertPlaylistCreated')}:{' '}
+                            <strong>{spConversion.createdPlaylistName}</strong>
+                          </span>
+                          <button
+                            type="button"
+                            className="sync-btn ghost"
+                            onClick={() => {
+                              openPlaylist(spConversion.createdPlaylistId!)
+                              close()
+                            }}
+                          >
+                            {t('spConvertOpenPlaylist')}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {spConversion.skipped.length > 0 && (
+                    <div className="sp-conv-skipped">
+                      <div className="alt-warn">
+                        {t('spConvertSkippedTitle').replace(
+                          '{n}',
+                          String(spConversion.skipped.length)
+                        )}
+                      </div>
+                      <div className="sp-conv-skipped-list">
+                        {spConversion.skipped.map((tr) => (
+                          <div key={tr.id} className="sp-conv-skipped-row">
+                            <div className="sp-conv-skipped-meta">
+                              <span className="sp-conv-skipped-title">{tr.title}</span>
+                              <span className="sp-conv-skipped-sub">
+                                {tr.artist || 'Unknown'}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              className="sync-btn ghost"
+                              onClick={() => openAltSourcePicker(tr)}
+                            >
+                              {t('spConvertFindManual')}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {typeof window.api?.spImportPlaylist === 'function' && (
+                    <div className="sp-conv-divider">
+                      <span className="set-row-title">{t('spImportLinkTitle')}</span>
+                      <span className="set-row-sub">{t('spImportLinkSub')}</span>
+                      <div className="sp-conv-import-row">
+                        <input
+                          className="set-input"
+                          style={{ flex: '1 1 220px' }}
+                          placeholder={t('spImportLinkPlaceholder')}
+                          value={spImportUrl}
+                          onChange={(e) => {
+                            setSpImportUrl(e.target.value)
+                            setSpImportLinkMsg(null)
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void handleImportPublicPlaylist()
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="sync-btn primary"
+                          disabled={spImportingLink || !spImportUrl.trim()}
+                          onClick={() => void handleImportPublicPlaylist()}
+                        >
+                          {spImportingLink ? t('importing') : t('spImportBtn')}
+                        </button>
+                      </div>
+                      {spImportLinkMsg && (
+                        <span
+                          className="set-row-sub"
+                          style={{ color: spImportLinkMsg.ok ? '#1db954' : '#ff6b81' }}
+                        >
+                          {spImportLinkMsg.text}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {allLinkedTracks.length > 0 && (
+                    <div className="sp-conv-divider">
+                      <span className="set-row-title">
+                        {t('spLinksManageTitle').replace('{n}', String(allLinkedTracks.length))}
+                      </span>
+                      <div className="sp-conv-actions">
+                        {(convScope === 'likes' || convScope.startsWith('local:')) &&
+                          scopeLinkedTracks.length > 0 && (
+                            <button
+                              type="button"
+                              className="sync-btn ghost"
+                              disabled={spConversion.running}
+                              onClick={() => {
+                                if (convScope === 'likes') {
+                                  void clearAltSources({ kind: 'likes' })
+                                } else if (convScope.startsWith('local:')) {
+                                  void clearAltSources({
+                                    kind: 'playlist',
+                                    playlistId: convScope.slice('local:'.length)
+                                  })
+                                }
+                              }}
+                            >
+                              {t('spClearScopeLinks').replace(
+                                '{n}',
+                                String(scopeLinkedTracks.length)
+                              )}
+                            </button>
+                          )}
+                        <button
+                          type="button"
+                          className="sync-btn ghost"
+                          disabled={spConversion.running}
+                          onClick={() => {
+                            if (!confirmClearAllLinks) {
+                              setConfirmClearAllLinks(true)
+                              setTimeout(() => setConfirmClearAllLinks(false), 3500)
+                              return
+                            }
+                            setConfirmClearAllLinks(false)
+                            setSelectedUnlinkIds(new Set())
+                            void clearAltSources({ kind: 'all' })
+                          }}
+                        >
+                          {(confirmClearAllLinks
+                            ? t('spClearAllConfirm')
+                            : t('spClearAllLinks')
+                          ).replace('{n}', String(allLinkedTracks.length))}
+                        </button>
+                        <button
+                          type="button"
+                          className="sync-btn ghost"
+                          onClick={() => setShowLinkedList((v) => !v)}
+                        >
+                          {showLinkedList
+                            ? t('spHideLinkedTracks')
+                            : t('spShowLinkedTracks').replace(
+                                '{n}',
+                                String(scopeLinkedTracks.length || allLinkedTracks.length)
+                              )}
+                        </button>
+                      </div>
+
+                      {showLinkedList && (
+                        <div className="sp-conv-skipped">
+                          {selectedUnlinkIds.size > 0 && (
+                            <div className="sp-conv-actions">
+                              <button
+                                type="button"
+                                className="sync-btn primary"
+                                onClick={() => {
+                                  const ids = [...selectedUnlinkIds]
+                                  setSelectedUnlinkIds(new Set())
+                                  void clearAltSources({ kind: 'trackIds', trackIds: ids })
+                                }}
+                              >
+                                {t('spUnlinkSelected').replace(
+                                  '{n}',
+                                  String(selectedUnlinkIds.size)
+                                )}
+                              </button>
+                            </div>
+                          )}
+                          <div className="sp-conv-skipped-list">
+                            {(scopeLinkedTracks.length > 0
+                              ? scopeLinkedTracks
+                              : allLinkedTracks
+                            ).map((tr) => {
+                              const checked = selectedUnlinkIds.has(tr.id)
+                              return (
+                                <div key={tr.id} className="sp-conv-skipped-row">
+                                  <label className="sp-conv-check-row">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={(e) => {
+                                        const next = new Set(selectedUnlinkIds)
+                                        if (e.target.checked) next.add(tr.id)
+                                        else next.delete(tr.id)
+                                        setSelectedUnlinkIds(next)
+                                      }}
+                                    />
+                                    <div className="sp-conv-skipped-meta">
+                                      <span className="sp-conv-skipped-title">{tr.title}</span>
+                                      <span className="sp-conv-skipped-sub">
+                                        {tr.artist || 'Unknown'} → {tr.altSource?.providerId}:{' '}
+                                        {tr.altSource?.title}
+                                      </span>
+                                    </div>
+                                  </label>
+                                  <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                                    <button
+                                      type="button"
+                                      className="sync-btn ghost"
+                                      onClick={() => openAltSourcePicker(tr)}
+                                    >
+                                      {t('altChangeSource')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="sync-btn ghost"
+                                      onClick={() =>
+                                        void clearAltSources({
+                                          kind: 'trackIds',
+                                          trackIds: [tr.id]
+                                        })
+                                      }
+                                    >
+                                      {t('spUnlinkOne')}
+                                    </button>
+                                  </div>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </section>

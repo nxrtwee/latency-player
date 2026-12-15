@@ -123,10 +123,12 @@ function installNativeIOS(): void {
   let lastPosWhole = -1
   let lastDuration = 0
   let lastLiked: boolean | null = null
+  let lastRate = 1
   usePlayer.subscribe((s) => {
     const track = s.queue[s.currentIndex]
-    if (!track) { lastTrackId = ''; lastPlaying = null; lastLiked = null; lastDuration = 0; return }
+    if (!track) { lastTrackId = ''; lastPlaying = null; lastLiked = null; lastDuration = 0; lastRate = 1; return }
     const liked = s.likedIds.has(track.id)
+    const rate = s.playbackSpeed || 1
     if (track.id !== lastTrackId) {
       lastTrackId = track.id
       lastLiked = liked
@@ -145,7 +147,8 @@ function installNativeIOS(): void {
         artwork: art || undefined,
         duration: s.durationSec || track.durationSec || 0,
         liked,
-        explicit: Boolean(track.explicit)
+        explicit: Boolean(track.explicit),
+        playbackRate: rate
       })
       if (!custom && !offlineArt && !cachedYandex && track.providerId === 'spotify' && isSpotifyCdnUrl(art)) {
         if (isSpotifyCdnDegraded()) {
@@ -159,6 +162,7 @@ function installNativeIOS(): void {
       lastPlaying = null // force a playback-state push for the new track
       lastPosWhole = Math.floor(s.positionSec)
       lastDuration = s.durationSec || track.durationSec || 0
+      lastRate = rate
     } else if (liked !== lastLiked) {
       lastLiked = liked
       sendToNative({ action: 'setLiked', liked })
@@ -167,15 +171,18 @@ function installNativeIOS(): void {
     const dur = s.durationSec || track.durationSec || 0
     const seeked = Math.abs(posWhole - lastPosWhole) > 1
     const durChanged = dur > 0 && Math.abs(dur - lastDuration) > 0.5
-    if (s.isPlaying !== lastPlaying || seeked || durChanged) {
+    const rateChanged = Math.abs(rate - lastRate) > 0.005
+    if (s.isPlaying !== lastPlaying || seeked || durChanged || rateChanged) {
       lastPlaying = s.isPlaying
       lastPosWhole = posWhole
+      lastRate = rate
       if (dur > 0) lastDuration = dur
       sendToNative({
         action: 'setPlaybackState',
         position: s.positionSec,
         playing: s.isPlaying,
-        duration: dur
+        duration: dur,
+        playbackRate: rate
       })
     } else {
       lastPosWhole = posWhole
@@ -205,12 +212,16 @@ function installAndroid(ms: NativeMediaSession): void {
 
   let lastTrackId = ''
   let lastLiked: boolean | null = null
+  let lastSpeed = 1
+  let lastPlaying = false
   usePlayer.subscribe((s) => {
     const track = s.queue[s.currentIndex]
     if (!track) {
       void ms.setPlaybackState({ playbackState: 'none' })
       lastTrackId = ''
       lastLiked = null
+      lastSpeed = 1
+      lastPlaying = false
       return
     }
     const liked = s.likedIds.has(track.id)
@@ -250,13 +261,18 @@ function installAndroid(ms: NativeMediaSession): void {
       lastLiked = liked
       void (ms as unknown as { setLiked?: (o: { liked: boolean }) => Promise<void> }).setLiked?.({ liked })
     }
-    void ms.setPlaybackState({ playbackState: s.isPlaying ? 'playing' : 'paused' })
-    if (s.durationSec > 0) {
-      void ms.setPositionState({
-        duration: s.durationSec,
-        position: Math.min(s.positionSec, s.durationSec),
-        playbackRate: 1
-      })
+    const speed = s.playbackSpeed || 1
+    if (s.isPlaying !== lastPlaying || speed !== lastSpeed || track.id === lastTrackId) {
+      lastPlaying = s.isPlaying
+      lastSpeed = speed
+      void ms.setPlaybackState({ playbackState: s.isPlaying ? 'playing' : 'paused' })
+      if (s.durationSec > 0) {
+        void ms.setPositionState({
+          duration: s.durationSec,
+          position: Math.min(s.positionSec, s.durationSec),
+          playbackRate: speed
+        })
+      }
     }
   })
 }

@@ -216,6 +216,11 @@ export function LyricsView(): JSX.Element {
   const isPhoneShell = document.documentElement.classList.contains('m')
   const setEqOpen = usePlayer((s) => s.setEqOpen)
   const eqOpen = usePlayer((s) => s.eqOpen)
+  const playbackSpeed = usePlayer((s) => s.playbackSpeed)
+  const stepPlaybackSpeed = usePlayer((s) => s.stepPlaybackSpeed)
+  const setPlaybackSpeed = usePlayer((s) => s.setPlaybackSpeed)
+  const [speedMenuOpen, setSpeedMenuOpen] = useState(false)
+  const speedWrapRef = useRef<HTMLDivElement>(null)
 
   // Like / shuffle / repeat used to sit in a row of their own above the phone's
   // queue (FsQueue's old `.fs-extras`). They read better where the desktop puts
@@ -263,6 +268,17 @@ export function LyricsView(): JSX.Element {
   const [directUrl, setDirectUrl] = useState('')
   const [urlBusy, setUrlBusy] = useState(false)
   const [urlErr, setUrlErr] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!speedMenuOpen) return
+    const onDown = (e: PointerEvent): void => {
+      if (speedWrapRef.current && !speedWrapRef.current.contains(e.target as Node)) {
+        setSpeedMenuOpen(false)
+      }
+    }
+    window.addEventListener('pointerdown', onDown)
+    return () => window.removeEventListener('pointerdown', onDown)
+  }, [speedMenuOpen])
   const [urlCfBlocked, setUrlCfBlocked] = useState(false)
   const [verifyingGenius, setVerifyingGenius] = useState(false)
   const [offset, setOffset] = useState(0)
@@ -1065,6 +1081,57 @@ export function LyricsView(): JSX.Element {
               >
                 {liked ? <HeartFilledIcon size={18} /> : <HeartIcon size={18} />}
               </button>
+            )}
+            {isPhoneShell && track && (
+              <div
+                ref={speedWrapRef}
+                className={`fs-speed-wrap ${speedMenuOpen ? 'open' : ''}`}
+                onClick={(e) => e.stopPropagation()}
+              >
+                {speedMenuOpen ? (
+                  <div className="fs-speed-bar">
+                    <button
+                      type="button"
+                      className="fs-speed-step"
+                      disabled={playbackSpeed <= 0.5}
+                      onClick={() => stepPlaybackSpeed(-0.05)}
+                      aria-label="Slower"
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      className={`fs-speed-val ${playbackSpeed !== 1 ? 'active' : ''}`}
+                      title={tr('speedResetHint')}
+                      onClick={() => setPlaybackSpeed(1)}
+                    >
+                      X{playbackSpeed.toFixed(2)}
+                    </button>
+                    <button
+                      type="button"
+                      className="fs-speed-step"
+                      disabled={playbackSpeed >= 2.0}
+                      onClick={() => stepPlaybackSpeed(0.05)}
+                      aria-label="Faster"
+                    >
+                      +
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className={`np-speed-pill fs-speed-pill ${playbackSpeed !== 1 ? 'active' : ''}`}
+                    title={tr('speedTouchHint')}
+                    onClick={() => setSpeedMenuOpen(true)}
+                    onContextMenu={(e) => {
+                      e.preventDefault()
+                      stepPlaybackSpeed(-0.05)
+                    }}
+                  >
+                    X{playbackSpeed.toFixed(2)}
+                  </button>
+                )}
+              </div>
             )}
             {track && (
               <div className="cover-edit">

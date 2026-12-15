@@ -530,13 +530,79 @@ export async function artistAlbums(artistId: string): Promise<Album[]> {
   return out
 }
 
+export function parseSpotifyPlaylistId(input: string): string {
+  const raw = input.trim()
+  if (!raw) return ''
+  const uriMatch = raw.match(/spotify:playlist:([a-zA-Z0-9]+)/i)
+  if (uriMatch) return uriMatch[1]
+  const urlMatch = raw.match(/open\.spotify\.com\/(?:intl-[^/]+\/)?playlist\/([a-zA-Z0-9]+)/i)
+  if (urlMatch) return urlMatch[1]
+  if (/^[a-zA-Z0-9]{16,32}$/.test(raw)) return raw
+  return ''
+}
+
+export async function fetchPublicPlaylist(
+  input: string
+): Promise<{ id: string; title: string; cover?: string; tracks: Track[] } | null> {
+  const bare = parseSpotifyPlaylistId(input)
+  if (!bare) return null
+
+  const out: Track[] = []
+  const seen = new Set<string>()
+  let title = ''
+  let cover: string | undefined
+
+  for (let offset = 0; offset < 20000; ) {
+    const json = await pathfinder('fetchPlaylist', {
+      uri: `spotify:playlist:${bare}`,
+      offset,
+      limit: 100,
+      enableWatchFeedEntrypoint: false,
+      includeEpisodeContentRatingsV2: false
+    })
+    const pv2 = json?.data?.playlistV2
+    if (!pv2) break
+    if (!title) title = String(pv2.name || '').trim()
+    if (!cover) {
+      const imgList: AnyObj[] = pv2.images?.items || []
+      for (const img of imgList) {
+        const picked = pickBestImage(img?.sources)
+        if (picked) {
+          cover = picked
+          break
+        }
+      }
+    }
+    const items: AnyObj[] = pv2?.content?.items || []
+    for (const row of items) {
+      const d = row?.itemV2?.data || row?.item?.data || row
+      const tr = parseTrackNode(d)
+      if (tr && !seen.has(tr.id)) {
+        seen.add(tr.id)
+        out.push(tr)
+      }
+    }
+    const total = Number(pv2?.content?.totalCount || 0)
+    if (items.length === 0 || items.length < 100 || (total > 0 && offset + items.length >= total)) break
+    offset += items.length
+  }
+
+  if (!title && out.length === 0) return null
+  return {
+    id: bare,
+    title: title || 'Spotify Playlist',
+    cover: cover || out[0]?.artwork,
+    tracks: out
+  }
+}
+
 export async function albumTracks(albumId: string, kind: 'album' | 'playlist' = 'album'): Promise<Track[]> {
   const bare = bareId(albumId)
   if (!bare) return []
   if (kind === 'playlist') {
     const out: Track[] = []
     const seen = new Set<string>()
-    for (let offset = 0; offset < 200; offset += 100) {
+    for (let offset = 0; offset < 20000; ) {
       const json = await pathfinder('fetchPlaylist', {
         uri: `spotify:playlist:${bare}`,
         offset,
@@ -555,7 +621,8 @@ export async function albumTracks(albumId: string, kind: 'album' | 'playlist' = 
         }
       }
       const total = Number(pv2?.content?.totalCount || 0)
-      if (items.length < 100 || offset + items.length >= total) break
+      if (items.length === 0 || items.length < 100 || (total > 0 && offset + items.length >= total)) break
+      offset += items.length
     }
     return out
   }
@@ -657,7 +724,7 @@ export async function logout(): Promise<void> {
   setSpDc('')
 }
 
-export async function myLikes(limit = 300): Promise<Track[]> {
+export async function myLikes(limit = 5000): Promise<Track[]> {
   if (!(await isAuthed())) return []
   const out: Track[] = []
   const seen = new Set<string>()

@@ -132,7 +132,15 @@ const api = {
     ipcRenderer.invoke('ytm:webSeek', sessionId, sec),
   ytmWebSetVolume: (sessionId: number, vol: number): Promise<void> =>
     ipcRenderer.invoke('ytm:webSetVolume', sessionId, vol),
+  ytmWebSetSpeed: (speed: number): Promise<void> => ipcRenderer.invoke('ytm:webSetSpeed', speed),
   ytmWebStop: (sessionId?: number): Promise<void> => ipcRenderer.invoke('ytm:webStop', sessionId),
+  ytmWebSetEq: (gains: number[], enabled: boolean): Promise<void> =>
+    ipcRenderer.invoke('ytm:webSetEq', gains, enabled),
+  onYtmLevels: (cb: (bins: number[]) => void): (() => void) => {
+    const listener = (_e: unknown, bins: number[]): void => cb(bins)
+    ipcRenderer.on('ytm:levels', listener)
+    return () => ipcRenderer.removeListener('ytm:levels', listener)
+  },
   ytmShowPlayerWindow: (url?: string): Promise<void> =>
     ipcRenderer.invoke('ytm:showPlayerWindow', url),
   spSearch: (query: string): Promise<Track[]> => ipcRenderer.invoke('sp:search', query),
@@ -160,6 +168,10 @@ const api = {
   spIsAuthed: (): Promise<boolean> => ipcRenderer.invoke('sp:isAuthed'),
   spMyLikes: (): Promise<Track[]> => ipcRenderer.invoke('sp:myLikes'),
   spMyPlaylists: (): Promise<Album[]> => ipcRenderer.invoke('sp:myPlaylists'),
+  spImportPlaylist: (
+    urlOrId: string
+  ): Promise<{ id: string; title: string; cover?: string; tracks: Track[] } | null> =>
+    ipcRenderer.invoke('sp:importPlaylist', urlOrId),
   spSetLike: (trackId: string, liked: boolean): Promise<boolean> =>
     ipcRenderer.invoke('sp:setLike', trackId, liked),
   spWebPlayTrack: (trackId: string, sessionId: number, initialVolume?: number): Promise<void> =>
@@ -170,6 +182,7 @@ const api = {
     ipcRenderer.invoke('sp:webSeek', sessionId, sec),
   spWebSetVolume: (sessionId: number, vol: number): Promise<void> =>
     ipcRenderer.invoke('sp:webSetVolume', sessionId, vol),
+  spWebSetSpeed: (speed: number): Promise<void> => ipcRenderer.invoke('sp:webSetSpeed', speed),
   spWebStop: (sessionId?: number): Promise<void> => ipcRenderer.invoke('sp:webStop', sessionId),
   onYtmPlayerEvent: (
     cb: (ev: {
@@ -246,6 +259,14 @@ const api = {
     track: Track
   ): Promise<{ likes: Track[]; playlists: Playlist[] }> =>
     ipcRenderer.invoke('track:updateMeta', track),
+  clearAltSources: (
+    scope:
+      | { kind: 'all' }
+      | { kind: 'likes' }
+      | { kind: 'playlist'; playlistId: string }
+      | { kind: 'trackIds'; trackIds: string[] }
+  ): Promise<{ likes: Track[]; playlists: Playlist[] }> =>
+    ipcRenderer.invoke('tracks:clearAltSource', scope),
   removeProviderLikes: (providerId: Track['providerId']): Promise<Track[]> =>
     ipcRenderer.invoke('likes:removeProvider', providerId),
   scSetLike: (id: string, liked: boolean): Promise<boolean> =>
@@ -259,6 +280,7 @@ const api = {
   windowMaximize: (): void => ipcRenderer.send('window:maximize'),
   windowClose: (): void => ipcRenderer.send('window:close'),
   windowIsMaximized: (): Promise<boolean> => ipcRenderer.invoke('window:isMaximized'),
+  getWindowZoom: (): Promise<number> => ipcRenderer.invoke('window:getZoom'),
   setAutoWindowScale: (mode: 'auto' | '100' | '90' | '85' | '80' | '75'): Promise<void> =>
     ipcRenderer.invoke('window:setAutoScale', mode),
   getRoutingConfig: (): Promise<{ yandexDirectRouting: boolean; foreignProxy: string }> =>
@@ -281,6 +303,11 @@ const api = {
     const listener = (_e: unknown, maximized: boolean): void => cb(maximized)
     ipcRenderer.on('window:maximized', listener)
     return () => ipcRenderer.removeListener('window:maximized', listener)
+  },
+  onWindowZoom: (cb: (zoom: number) => void): (() => void) => {
+    const listener = (_e: unknown, zoom: number): void => cb(zoom)
+    ipcRenderer.on('window:zoom', listener)
+    return () => ipcRenderer.removeListener('window:zoom', listener)
   },
 
   getLyrics: (
@@ -424,12 +451,16 @@ const api = {
       positionSec: number
       durationSec: number
       playing: boolean
+      playbackRate?: number
     } | null
   ): void => ipcRenderer.send('nowplaying:update', np),
 
   getPlaylists: (): Promise<Playlist[]> => ipcRenderer.invoke('playlists:get'),
-  createPlaylist: (name: string, originProvider?: Track['providerId']): Promise<Playlist[]> =>
-    ipcRenderer.invoke('playlists:create', name, originProvider),
+  createPlaylist: (
+    name: string,
+    originProvider?: Track['providerId'],
+    cover?: string
+  ): Promise<Playlist[]> => ipcRenderer.invoke('playlists:create', name, originProvider, cover),
   renamePlaylist: (id: string, name: string): Promise<Playlist[]> =>
     ipcRenderer.invoke('playlists:rename', id, name),
   removePlaylist: (id: string): Promise<Playlist[]> => ipcRenderer.invoke('playlists:remove', id),

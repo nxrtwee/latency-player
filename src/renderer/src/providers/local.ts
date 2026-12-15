@@ -1,6 +1,7 @@
 import type { Track } from '@shared/types'
 import type { PlaybackCallbacks, PlaybackHandle, PlaybackProvider } from './types'
 import { connectElement, resumeAudio } from '../audio/analyser'
+import { createElementSpeedController } from './speedControl'
 
 /** Plays local files via a plain HTMLAudioElement against our media:// protocol. */
 export const localProvider: PlaybackProvider = {
@@ -15,6 +16,7 @@ export const localProvider: PlaybackProvider = {
     audio.crossOrigin = 'anonymous'
     audio.src = track.uri
     const audioCtl = connectElement(audio)
+    const speedCtl = createElementSpeedController(audio)
 
     audio.addEventListener('timeupdate', () => cb.onTime(audio.currentTime))
     audio.addEventListener('durationchange', () => {
@@ -30,6 +32,7 @@ export const localProvider: PlaybackProvider = {
     return {
       play: () => {
         resumeAudio()
+        speedCtl.syncBeforePlay()
         void audio.play().catch((e) => cb.onError(String(e)))
       },
       pause: () => audio.pause(),
@@ -41,7 +44,9 @@ export const localProvider: PlaybackProvider = {
       },
       setNormalization: (db) => audioCtl.setNormalization(db),
       setFade: (value, rampSec) => audioCtl.setFade(value, rampSec),
+      setSpeed: (speed) => speedCtl.setSpeed(speed),
       destroy: () => {
+        speedCtl.destroy()
         audioCtl.disconnect()
         audio.pause()
         audio.removeAttribute('src')

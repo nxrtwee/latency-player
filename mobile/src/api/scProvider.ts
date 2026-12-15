@@ -9,6 +9,7 @@ import Hls from 'hls.js'
 import type { Track } from '@shared/types'
 import type { PlaybackCallbacks, PlaybackHandle, PlaybackProvider } from '@renderer/providers/types'
 import { registerProvider } from '@renderer/providers/registry'
+import { createElementSpeedController } from '@renderer/providers/speedControl'
 import { makeTrackAudio } from './graphAudio'
 import { createNativeAudio } from './nativeAudio'
 
@@ -85,6 +86,7 @@ function createNative(
     setVolume: (v) => native.setVolume(v),
     setNormalization: () => {},
     setFade: (value, rampSec) => native.setFade(value, rampSec),
+    setSpeed: (speed) => native.setSpeed(speed),
     canOverlap: true,
     destroy: () => { destroyed = true; for (const u of unsubs) u(); native.destroy() }
   }
@@ -99,6 +101,7 @@ function createWeb(track: Track, cb: PlaybackCallbacks): PlaybackHandle {
   // (equalizer + normalization + real visualizer) once the source is known to be
   // CORS-safe — see graphAudio.ts.
   const ctl = makeTrackAudio(audio)
+  const speedCtl = createElementSpeedController(audio)
 
   audio.addEventListener('timeupdate', () => cb.onTime(audio.currentTime))
   audio.addEventListener('durationchange', () => {
@@ -117,7 +120,10 @@ function createWeb(track: Track, cb: PlaybackCallbacks): PlaybackHandle {
   let destroyed = false
 
   const tryPlay = (): void => {
-    if (ready && wantPlay) audio.play().catch((e) => cb.onError(String(e)))
+    if (ready && wantPlay) {
+      speedCtl.syncBeforePlay()
+      audio.play().catch((e) => cb.onError(String(e)))
+    }
   }
 
   window.api
@@ -153,8 +159,9 @@ function createWeb(track: Track, cb: PlaybackCallbacks): PlaybackHandle {
     setVolume: (v) => ctl.setVolume(v),
     setNormalization: (db) => ctl.setNormalization(db),
     setFade: (value, rampSec) => ctl.setFade(value, rampSec),
+    setSpeed: (speed) => speedCtl.setSpeed(speed),
     destroy: () => {
-      destroyed = true; ctl.destroy(); audio.pause()
+      destroyed = true; speedCtl.destroy(); ctl.destroy(); audio.pause()
       if (hls) { hls.destroy(); hls = null }
       audio.removeAttribute('src'); audio.load()
     }

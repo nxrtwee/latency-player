@@ -78,25 +78,26 @@ function minSizeForScale(mode: WindowScaleMode): [number, number] {
   return [Math.max(840, Math.round(1280 * factor)), Math.max(520, Math.round(800 * factor))]
 }
 
+let currentWindowZoom = 1
+
 function applyWindowScale(win: BrowserWindow | null): void {
   if (!win || win.isDestroyed()) return
   const mode = resolveScaleMode()
+  let factor = 1
   if (mode === '100' || win.isMaximized() || win.isFullScreen()) {
-    win.webContents.setZoomFactor(1)
-    return
+    factor = 1
+  } else if (mode !== 'auto') {
+    factor = Number(mode) / 100
+  } else {
+    // Compare against the 1280x760 design baseline (not screen workArea) so
+    // default/normal windowed sizes on 1080p monitors render at crisp 1.0.
+    const [cw, ch] = win.getContentSize()
+    const raw = Math.min(cw / 1280, ch / 760)
+    factor = Math.max(0.5, Math.min(1, Math.round(raw * 100) / 100))
   }
-  if (mode !== 'auto') {
-    win.webContents.setZoomFactor(Number(mode) / 100)
-    return
-  }
-  const bounds = win.getBounds()
-  const disp = screen.getDisplayMatching(bounds)
-  const refW = Math.max(1280, disp.workAreaSize.width || 1920)
-  const refH = Math.max(760, disp.workAreaSize.height || 1040)
-  const [cw, ch] = win.getContentSize()
-  const raw = Math.min(cw / refW, ch / refH)
-  const clamped = Math.max(0.5, Math.min(1, Math.round(raw * 100) / 100))
-  win.webContents.setZoomFactor(clamped)
+  currentWindowZoom = factor
+  win.webContents.setZoomFactor(factor)
+  win.webContents.send('window:zoom', factor)
 }
 // Hardware acceleration: default on. If the user turned it off (Settings →
 // needs restart), disable Chromium's GPU compositor before ready — this stops
@@ -166,8 +167,16 @@ function createWindow(): void {
   win.webContents.on('did-finish-load', syncScale)
 
   mainWindow = win
+  applyWindowScale(win)
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null
+    if (process.platform !== 'darwin') {
+      shutdownBackground()
+      for (const w of BrowserWindow.getAllWindows()) {
+        if (!w.isDestroyed()) w.destroy()
+      }
+      app.quit()
+    }
   })
 
   if (process.env['ELECTRON_RENDERER_URL']) {
@@ -370,7 +379,11 @@ function registerIpc(): void {
   ipcMain.handle('ytm:webSetVolume', (_e, sessionId: number, vol: number) =>
     ytmPlayer.setVolume(sessionId, vol)
   )
+  ipcMain.handle('ytm:webSetSpeed', (_e, speed: number) => ytmPlayer.setSpeed(speed))
   ipcMain.handle('ytm:webStop', (_e, sessionId?: number) => ytmPlayer.stop(sessionId))
+  ipcMain.handle('ytm:webSetEq', (_e, gains: number[], enabled: boolean) =>
+    ytmPlayer.setEq(gains, enabled)
+  )
   ipcMain.handle('ytm:showPlayerWindow', (_e, url?: string) => ytmPlayer.showWindow(url))
 
   ipcMain.handle('sp:search', (_e, query: string) => spotify.search(query))
@@ -398,6 +411,9 @@ function registerIpc(): void {
   ipcMain.handle('sp:isAuthed', () => spotify.isAuthed())
   ipcMain.handle('sp:myLikes', () => spotify.myLikes())
   ipcMain.handle('sp:myPlaylists', () => spotify.myPlaylists())
+  ipcMain.handle('sp:importPlaylist', (_e, urlOrId: string) =>
+    spotify.fetchPublicPlaylist(urlOrId)
+  )
   ipcMain.handle('sp:setLike', (_e, trackId: string, liked: boolean) =>
     spotify.setLike(trackId, liked)
   )
@@ -418,6 +434,7 @@ function registerIpc(): void {
   ipcMain.handle('sp:webSetVolume', (_e, sessionId: number, vol: number) =>
     spPlayer.setVolume(sessionId, vol)
   )
+  ipcMain.handle('sp:webSetSpeed', (_e, speed: number) => spPlayer.setSpeed(speed))
   ipcMain.handle('sp:webStop', (_e, sessionId?: number) => spPlayer.stop(sessionId))
   ipcMain.handle('lyrics:verifyGenius', (_e, targetUrl?: string) =>
     lyrics.verifyGeniusChallenge(targetUrl)
@@ -437,6 +454,42 @@ function registerIpc(): void {
     ])
     return { likes: nextLikes, playlists: nextPlaylists }
   })
+  ipcMain.handle(
+    'tracks:clearAltSource',
+    async (
+      _e,
+      scope:
+        | { kind: 'all' }
+        | { kind: 'likes' }
+        | { kind: 'playlist'; playlistId: string }
+        | { kind: 'trackIds'; trackIds: string[] }
+    ) => {
+      if (scope.kind === 'all') {
+        const [nextLikes, nextPlaylists] = await Promise.all([
+          likes.clearAltSources(),
+          playlists.clearAltSources({ kind: 'all' })
+        ])
+        return { likes: nextLikes, playlists: nextPlaylists }
+      }
+      if (scope.kind === 'likes') {
+        const nextLikes = await likes.clearAltSources()
+        return { likes: nextLikes, playlists: playlists.getAll() }
+      }
+      if (scope.kind === 'playlist') {
+        const nextPlaylists = await playlists.clearAltSources({
+          kind: 'playlist',
+          playlistId: scope.playlistId
+        })
+        return { likes: likes.getLikes(), playlists: nextPlaylists }
+      }
+      const ids = new Set(scope.trackIds)
+      const [nextLikes, nextPlaylists] = await Promise.all([
+        likes.clearAltSources(ids),
+        playlists.clearAltSources({ kind: 'trackIds', ids })
+      ])
+      return { likes: nextLikes, playlists: nextPlaylists }
+    }
+  )
   ipcMain.handle('likes:removeProvider', (_e, providerId: Track['providerId']) =>
     likes.removeByProvider(providerId)
   )
@@ -463,6 +516,7 @@ function registerIpc(): void {
   ipcMain.handle('window:isMaximized', (e) =>
     BrowserWindow.fromWebContents(e.sender)?.isMaximized() ?? false
   )
+  ipcMain.handle('window:getZoom', () => currentWindowZoom)
   ipcMain.handle('window:setAutoScale', (_e, modeOrEnable: WindowScaleMode | boolean) => {
     const mode: WindowScaleMode =
       modeOrEnable === true
@@ -623,8 +677,8 @@ function registerIpc(): void {
   ipcMain.handle('playlists:get', () => playlists.getAll())
   ipcMain.handle(
     'playlists:create',
-    (_e, name: string, originProvider?: Track['providerId']) =>
-      playlists.create(name, originProvider)
+    (_e, name: string, originProvider?: Track['providerId'], cover?: string) =>
+      playlists.create(name, originProvider, cover)
   )
   ipcMain.handle('playlists:rename', (_e, id: string, name: string) => playlists.rename(id, name))
   ipcMain.handle('playlists:remove', (_e, id: string) => playlists.remove(id))
@@ -678,6 +732,11 @@ app.whenReady().then(async () => {
       mainWindow.webContents.send('ytm:playerEvent', ev)
     }
   })
+  ytmPlayer.setLevelsSink((bins) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('ytm:levels', bins)
+    }
+  })
   ytmPlayer.setSmtcSink((action, arg) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('smtc:action', action, arg)
@@ -703,15 +762,26 @@ app.whenReady().then(async () => {
   })
 })
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
-})
-
-app.on('will-quit', () => {
+function shutdownBackground(): void {
   globalShortcut.unregisterAll()
   ytmPlayer.dispose()
   ytmusic.dispose()
   spPlayer.dispose()
   spotify.dispose()
   lyrics.dispose()
+}
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    shutdownBackground()
+    app.quit()
+  }
+})
+
+app.on('before-quit', () => {
+  shutdownBackground()
+})
+
+app.on('will-quit', () => {
+  shutdownBackground()
 })

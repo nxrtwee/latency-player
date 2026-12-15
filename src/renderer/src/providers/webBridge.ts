@@ -16,6 +16,7 @@ export interface WebPlayerBridge {
   pause?: (sessionId: number) => Promise<void>
   seek?: (sessionId: number, sec: number) => Promise<void>
   setVolume?: (sessionId: number, vol: number) => Promise<void>
+  setSpeed?: (speed: number) => Promise<void>
   stop?: (sessionId?: number) => Promise<void>
   onEvent?: (cb: (ev: WebPlayerEvent) => void) => () => void
 }
@@ -46,6 +47,7 @@ export function createWebBridgePlayback(
   let baseVolume = 1
   let normDb = 0
   let fadeValue = 1
+  let speedValue = 1
   let fadeTimer: ReturnType<typeof setInterval> | null = null
 
   const effectiveVol = (): number => {
@@ -67,6 +69,7 @@ export function createWebBridgePlayback(
           cb.onDuration(ev.durationSec)
         }
         pushVolume()
+        if (speedValue !== 1) void bridge.setSpeed?.(speedValue)
         if (pendingSeek != null) {
           const target = pendingSeek
           pendingSeek = null
@@ -169,6 +172,10 @@ export function createWebBridgePlayback(
           fadeTimer = null
         }
       }, 30)
+    },
+    setSpeed: (speed) => {
+      speedValue = speed
+      if (!destroyed) void bridge.setSpeed?.(speed)
     },
     destroy: () => {
       destroyed = true

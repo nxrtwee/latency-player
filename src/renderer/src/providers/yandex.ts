@@ -1,6 +1,7 @@
 import type { Track } from '@shared/types'
 import type { PlaybackCallbacks, PlaybackHandle, PlaybackProvider } from './types'
 import { connectElement, resumeAudio, type ElementAudio } from '../audio/analyser'
+import { createElementSpeedController } from './speedControl'
 
 /** Wrap a remote URL in our CORS-clean media:// proxy so Web Audio can tap it. */
 function proxied(url: string): string {
@@ -22,6 +23,7 @@ export const yandexProvider: PlaybackProvider = {
     const audio = new Audio()
     audio.preload = 'auto'
     audio.crossOrigin = 'anonymous'
+    const speedCtl = createElementSpeedController(audio)
     let audioCtl: ElementAudio | null = null
     // The stream resolves async, so fade/normalization can be requested before the
     // element joins the Web Audio graph — buffer them (fades in order, so an initial
@@ -45,7 +47,10 @@ export const yandexProvider: PlaybackProvider = {
     let destroyed = false
 
     const tryPlay = (): void => {
-      if (ready && wantPlay) audio.play().catch((e) => cb.onError(String(e)))
+      if (ready && wantPlay) {
+        speedCtl.syncBeforePlay()
+        audio.play().catch((e) => cb.onError(String(e)))
+      }
     }
 
     window.api
@@ -88,8 +93,10 @@ export const yandexProvider: PlaybackProvider = {
         if (audioCtl) audioCtl.setFade(value, rampSec)
         else pendingFades.push({ value, rampSec })
       },
+      setSpeed: (speed) => speedCtl.setSpeed(speed),
       destroy: () => {
         destroyed = true
+        speedCtl.destroy()
         audioCtl?.disconnect()
         audio.pause()
         audio.removeAttribute('src')
