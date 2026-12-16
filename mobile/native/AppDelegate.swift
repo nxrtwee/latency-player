@@ -930,10 +930,21 @@ final class NativePlayer: NSObject {
         startPlayer(asset: asset, tempFile: nil)
     }
 
-    func loadBase64(_ b64: String) {
+    func loadBase64(_ b64: String, mimeType: String? = nil) {
         guard let data = Data(base64Encoded: b64) else { return }
+        let m = (mimeType ?? "").lowercased()
+        let ext: String
+        if m.contains("mp4") || m.contains("m4a") || m.contains("aac") {
+            ext = "m4a"
+        } else if m.contains("wav") {
+            ext = "wav"
+        } else if m.contains("flac") {
+            ext = "flac"
+        } else {
+            ext = "mp3"
+        }
         let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("lp_audio_\(ProcessInfo.processInfo.globallyUniqueString).mp3")
+            .appendingPathComponent("lp_audio_\(ProcessInfo.processInfo.globallyUniqueString).\(ext)")
         do {
             try data.write(to: tmp)
         } catch {
@@ -1247,6 +1258,8 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
     private var pauseHandler: NSObjectProtocol?
     private var togglePlayPauseHandler: NSObjectProtocol?
     private var likeHandler: NSObjectProtocol?
+    private var capsuleTabBar: NativeCapsuleTabBar?
+    private var miniPlayerCapsule: NativeMiniPlayerCapsule?
 
     private override init() { super.init() }
 
@@ -1254,6 +1267,44 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
         self.webView = webView
         webView.configuration.userContentController.add(self, name: Self.handlerName)
         setupRemoteCommands()
+    }
+
+    private func ensureCapsuleTabBar() -> NativeCapsuleTabBar? {
+        if let bar = capsuleTabBar { return bar }
+        guard let wv = webView, let host = wv.superview ?? AppDelegate.shared?.window?.rootViewController?.view else {
+            return nil
+        }
+        let bar = NativeCapsuleTabBar()
+        bar.isHidden = true
+        bar.alpha = 0
+        bar.onTabSelected = { [weak self] tabId in
+            self?.sendEvent("tabSelected", data: ["tab": tabId])
+        }
+        host.addSubview(bar)
+        bar.installConstraints(in: host)
+        capsuleTabBar = bar
+        return bar
+    }
+
+    private func ensureMiniPlayerCapsule() -> NativeMiniPlayerCapsule? {
+        if let mini = miniPlayerCapsule { return mini }
+        guard let wv = webView, let host = wv.superview ?? AppDelegate.shared?.window?.rootViewController?.view else {
+            return nil
+        }
+        let mini = NativeMiniPlayerCapsule(bridge: self)
+        mini.isHidden = true
+        mini.alpha = 0
+        mini.onAction = { [weak self] act in
+            self?.sendEvent("miniPlayerAction", data: ["act": act])
+        }
+        if let tab = capsuleTabBar {
+            host.insertSubview(mini, belowSubview: tab)
+        } else {
+            host.addSubview(mini)
+        }
+        mini.installConstraints(in: host)
+        miniPlayerCapsule = mini
+        return mini
     }
 
     private func player(for id: String) -> NativePlayer {
@@ -1280,8 +1331,9 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
             p.loadURL(url)
         case "loadBase64":
             guard let b64 = body["base64"] as? String else { return }
+            let mime = body["mimeType"] as? String
             let p = player(for: handleId)
-            p.loadBase64(b64)
+            p.loadBase64(b64, mimeType: mime)
         case "play":
             Self.activatePlaybackSession()
             if let p = players[handleId] {
@@ -1385,6 +1437,52 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
         case "closeAuth":
             DispatchQueue.main.async { [weak self] in
                 self?.closeAuth()
+            }
+        case "setTabBarState":
+            let activeTab = body["activeTab"] as? String
+            let visible = body["visible"] as? Bool ?? true
+            let accentHex = body["accentHex"] as? String ?? "#ff2e54"
+            let labels = body["labels"] as? [String: String] ?? [:]
+            let frameDict = body["frame"] as? [String: Any]
+            DispatchQueue.main.async { [weak self] in
+                guard let bar = self?.ensureCapsuleTabBar() else { return }
+                bar.applyState(
+                    activeTab: (activeTab?.isEmpty == false) ? activeTab : nil,
+                    visible: visible,
+                    accentHex: accentHex,
+                    labels: labels,
+                    frame: frameDict
+                )
+            }
+        case "setMiniPlayerState":
+            let visible = body["visible"] as? Bool ?? true
+            let hasTrack = body["hasTrack"] as? Bool ?? false
+            let trackId = body["trackId"] as? String ?? ""
+            let title = body["title"] as? String ?? ""
+            let artist = body["artist"] as? String ?? ""
+            let artwork = body["artwork"] as? String ?? ""
+            let liked = body["liked"] as? Bool ?? false
+            let playing = body["playing"] as? Bool ?? false
+            let progress = (body["progress"] as? NSNumber)?.doubleValue ?? 0
+            let accentHex = body["accentHex"] as? String ?? "#ff2e54"
+            let emptyLabel = body["emptyLabel"] as? String ?? "Nothing playing"
+            let frameDict = body["frame"] as? [String: Any]
+            DispatchQueue.main.async { [weak self] in
+                guard let mini = self?.ensureMiniPlayerCapsule() else { return }
+                mini.applyState(
+                    visible: visible,
+                    hasTrack: hasTrack,
+                    trackId: trackId,
+                    title: title,
+                    artist: artist,
+                    artwork: artwork,
+                    liked: liked,
+                    playing: playing,
+                    progress: progress,
+                    accentHex: accentHex,
+                    emptyLabel: emptyLabel,
+                    frame: frameDict
+                )
             }
         default:
             break
@@ -1495,14 +1593,55 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
             }
             return nil
         }
-        if artStr.hasPrefix("file://"), let u = URL(string: artStr) {
-            return UIImage(contentsOfFile: u.path)
+        if artStr.hasPrefix("file://") {
+            let rawPath = String(artStr.dropFirst("file://".count))
+            let decoded = rawPath.removingPercentEncoding ?? rawPath
+            if let img = UIImage(contentsOfFile: decoded) { return img }
+            if let u = URL(string: artStr), let img = UIImage(contentsOfFile: u.path) { return img }
+            return nil
         }
         if let range = artStr.range(of: "_capacitor_file_") {
-            let localPath = String(artStr[range.upperBound...])
-            return UIImage(contentsOfFile: localPath)
+            let rawPath = String(artStr[range.upperBound...])
+            let decoded = rawPath.removingPercentEncoding ?? rawPath
+            return UIImage(contentsOfFile: decoded)
+        }
+        if artStr.hasPrefix("/") {
+            let decoded = artStr.removingPercentEncoding ?? artStr
+            return UIImage(contentsOfFile: decoded)
         }
         return nil
+    }
+
+    func fetchArtworkImage(_ raw: String, completion: @escaping (UIImage?) -> Void) {
+        let artKey = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !artKey.isEmpty else {
+            completion(nil)
+            return
+        }
+        if let cached = artworkCache.object(forKey: artKey as NSString) {
+            completion(cached)
+            return
+        }
+        if let direct = loadLocalOrDataArtwork(artKey) {
+            artworkCache.setObject(direct, forKey: artKey as NSString)
+            completion(direct)
+            return
+        }
+        guard let artURL = URL(string: artKey) else {
+            completion(nil)
+            return
+        }
+        var req = URLRequest(url: artURL, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 8.0)
+        req.setValue(NativeAudioBridge.browserUA, forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 200
+            if status < 400, let data = data, let img = UIImage(data: data) {
+                self?.artworkCache.setObject(img, forKey: artKey as NSString)
+                DispatchQueue.main.async { completion(img) }
+                return
+            }
+            DispatchQueue.main.async { completion(nil) }
+        }.resume()
     }
 
     private func applyArtworkImage(_ img: UIImage) {
@@ -2078,6 +2217,1019 @@ final class AuthViewController: UIViewController, WKNavigationDelegate, WKUIDele
             }
         }
         return nil
+    }
+}
+
+// MARK: - NativeMiniPlayerCapsule (iOS 26+ Liquid Glass / iOS <26 Translucent Capsule)
+
+final class NativeMiniPlayerCapsule: UIView, UIGestureRecognizerDelegate {
+    private weak var bridge: NativeAudioBridge?
+    var onAction: ((String) -> Void)?
+
+    private var accentColor: UIColor = UIColor(red: 1.0, green: 0.18, blue: 0.33, alpha: 1.0)
+    private var barVisible = false
+    private var currentTrackId = ""
+    private var currentArtworkKey = ""
+    private var artworkToken = 0
+    private var currentProgress: CGFloat = 0
+
+    private var leadingConstraint: NSLayoutConstraint?
+    private var trailingConstraint: NSLayoutConstraint?
+    private var bottomConstraint: NSLayoutConstraint?
+    private var heightConstraint: NSLayoutConstraint?
+    private var progressWidthConstraint: NSLayoutConstraint?
+
+    private let shadowWrapper = UIView()
+    private let contentClip = UIView()
+    private var outerEffectView: UIVisualEffectView?
+
+    private let coverBox = UIView()
+    private let coverImageView = UIImageView()
+    private let coverPlaceholder = UILabel()
+    private let metaStack = UIStackView()
+    private let titleLabel = UILabel()
+    private let artistLabel = UILabel()
+    private let emptyLabelView = UILabel()
+
+    private let likeBtn = UIButton(type: .system)
+    private let prevBtn = UIButton(type: .system)
+    private let playBtn = UIButton(type: .system)
+    private let nextBtn = UIButton(type: .system)
+
+    private let progressTrack = UIView()
+    private let progressFill = UIView()
+
+    init(bridge: NativeAudioBridge) {
+        self.bridge = bridge
+        super.init(frame: .zero)
+        setupView()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func installConstraints(in host: UIView) {
+        translatesAutoresizingMaskIntoConstraints = false
+        let l = leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 13)
+        let r = trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -13)
+        let defaultBottom = -(min(host.safeAreaInsets.bottom, 14) + 74)
+        let b = bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: defaultBottom)
+        let h = heightAnchor.constraint(equalToConstant: 60)
+        leadingConstraint = l
+        trailingConstraint = r
+        bottomConstraint = b
+        heightConstraint = h
+        NSLayoutConstraint.activate([l, r, b, h])
+    }
+
+    private func setupView() {
+        backgroundColor = .clear
+
+        shadowWrapper.translatesAutoresizingMaskIntoConstraints = false
+        shadowWrapper.backgroundColor = .clear
+        shadowWrapper.layer.shadowColor = UIColor.black.cgColor
+        shadowWrapper.layer.shadowOpacity = 0.42
+        shadowWrapper.layer.shadowRadius = 18
+        shadowWrapper.layer.shadowOffset = CGSize(width: 0, height: 8)
+        addSubview(shadowWrapper)
+
+        contentClip.translatesAutoresizingMaskIntoConstraints = false
+        contentClip.backgroundColor = .clear
+        contentClip.clipsToBounds = true
+        shadowWrapper.addSubview(contentClip)
+
+        NSLayoutConstraint.activate([
+            shadowWrapper.topAnchor.constraint(equalTo: topAnchor),
+            shadowWrapper.bottomAnchor.constraint(equalTo: bottomAnchor),
+            shadowWrapper.leadingAnchor.constraint(equalTo: leadingAnchor),
+            shadowWrapper.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+            contentClip.topAnchor.constraint(equalTo: shadowWrapper.topAnchor),
+            contentClip.bottomAnchor.constraint(equalTo: shadowWrapper.bottomAnchor),
+            contentClip.leadingAnchor.constraint(equalTo: shadowWrapper.leadingAnchor),
+            contentClip.trailingAnchor.constraint(equalTo: shadowWrapper.trailingAnchor)
+        ])
+
+        setupBackdrop()
+
+        coverBox.translatesAutoresizingMaskIntoConstraints = false
+        coverBox.backgroundColor = UIColor.white.withAlphaComponent(0.08)
+        coverBox.layer.cornerRadius = 12
+        coverBox.clipsToBounds = true
+
+        coverPlaceholder.translatesAutoresizingMaskIntoConstraints = false
+        coverPlaceholder.text = "♫"
+        coverPlaceholder.textColor = UIColor.white.withAlphaComponent(0.6)
+        coverPlaceholder.font = UIFont.systemFont(ofSize: 17, weight: .semibold)
+        coverPlaceholder.textAlignment = .center
+        coverBox.addSubview(coverPlaceholder)
+
+        coverImageView.translatesAutoresizingMaskIntoConstraints = false
+        coverImageView.contentMode = .scaleAspectFill
+        coverImageView.clipsToBounds = true
+        coverBox.addSubview(coverImageView)
+
+        titleLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        titleLabel.textColor = .white
+        titleLabel.lineBreakMode = .byTruncatingTail
+
+        artistLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .regular)
+        artistLabel.textColor = UIColor.white.withAlphaComponent(0.66)
+        artistLabel.lineBreakMode = .byTruncatingTail
+
+        metaStack.translatesAutoresizingMaskIntoConstraints = false
+        metaStack.axis = .vertical
+        metaStack.spacing = 1.5
+        metaStack.addArrangedSubview(titleLabel)
+        metaStack.addArrangedSubview(artistLabel)
+
+        emptyLabelView.translatesAutoresizingMaskIntoConstraints = false
+        emptyLabelView.font = UIFont.systemFont(ofSize: 13.5, weight: .medium)
+        emptyLabelView.textColor = UIColor.white.withAlphaComponent(0.55)
+        emptyLabelView.lineBreakMode = .byTruncatingTail
+
+        likeBtn.translatesAutoresizingMaskIntoConstraints = false
+        likeBtn.tintColor = UIColor.white.withAlphaComponent(0.74)
+        likeBtn.setImage(Self.makeHeartImage(filled: false), for: .normal)
+        likeBtn.addTarget(self, action: #selector(onLikeTap), for: .touchUpInside)
+
+        prevBtn.translatesAutoresizingMaskIntoConstraints = false
+        prevBtn.tintColor = .white
+        prevBtn.setImage(Self.makeSkipImage(next: false), for: .normal)
+        prevBtn.addTarget(self, action: #selector(onPrevTap), for: .touchUpInside)
+
+        playBtn.translatesAutoresizingMaskIntoConstraints = false
+        playBtn.backgroundColor = accentColor
+        playBtn.tintColor = .white
+        playBtn.layer.cornerRadius = 20
+        playBtn.clipsToBounds = true
+        playBtn.setImage(Self.makePlayImage(playing: false), for: .normal)
+        playBtn.addTarget(self, action: #selector(onPlayTap), for: .touchUpInside)
+
+        nextBtn.translatesAutoresizingMaskIntoConstraints = false
+        nextBtn.tintColor = .white
+        nextBtn.setImage(Self.makeSkipImage(next: true), for: .normal)
+        nextBtn.addTarget(self, action: #selector(onNextTap), for: .touchUpInside)
+
+        progressTrack.translatesAutoresizingMaskIntoConstraints = false
+        progressTrack.backgroundColor = UIColor.white.withAlphaComponent(0.08)
+        progressTrack.isUserInteractionEnabled = false
+
+        progressFill.translatesAutoresizingMaskIntoConstraints = false
+        progressFill.backgroundColor = accentColor
+        progressFill.isUserInteractionEnabled = false
+        progressTrack.addSubview(progressFill)
+
+        contentClip.addSubview(coverBox)
+        contentClip.addSubview(metaStack)
+        contentClip.addSubview(emptyLabelView)
+        contentClip.addSubview(likeBtn)
+        contentClip.addSubview(prevBtn)
+        contentClip.addSubview(playBtn)
+        contentClip.addSubview(nextBtn)
+        contentClip.addSubview(progressTrack)
+
+        let pWidth = progressFill.widthAnchor.constraint(equalToConstant: 0)
+        progressWidthConstraint = pWidth
+
+        NSLayoutConstraint.activate([
+            coverPlaceholder.centerXAnchor.constraint(equalTo: coverBox.centerXAnchor),
+            coverPlaceholder.centerYAnchor.constraint(equalTo: coverBox.centerYAnchor),
+            coverImageView.topAnchor.constraint(equalTo: coverBox.topAnchor),
+            coverImageView.bottomAnchor.constraint(equalTo: coverBox.bottomAnchor),
+            coverImageView.leadingAnchor.constraint(equalTo: coverBox.leadingAnchor),
+            coverImageView.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor),
+
+            coverBox.leadingAnchor.constraint(equalTo: contentClip.leadingAnchor, constant: 9),
+            coverBox.centerYAnchor.constraint(equalTo: contentClip.centerYAnchor, constant: -1),
+            coverBox.widthAnchor.constraint(equalToConstant: 42),
+            coverBox.heightAnchor.constraint(equalToConstant: 42),
+
+            metaStack.leadingAnchor.constraint(equalTo: coverBox.trailingAnchor, constant: 9),
+            metaStack.centerYAnchor.constraint(equalTo: contentClip.centerYAnchor, constant: -1),
+            metaStack.trailingAnchor.constraint(lessThanOrEqualTo: likeBtn.leadingAnchor, constant: -4),
+
+            emptyLabelView.leadingAnchor.constraint(equalTo: contentClip.leadingAnchor, constant: 16),
+            emptyLabelView.centerYAnchor.constraint(equalTo: contentClip.centerYAnchor, constant: -1),
+            emptyLabelView.trailingAnchor.constraint(lessThanOrEqualTo: prevBtn.leadingAnchor, constant: -8),
+
+            nextBtn.trailingAnchor.constraint(equalTo: contentClip.trailingAnchor, constant: -8),
+            nextBtn.centerYAnchor.constraint(equalTo: contentClip.centerYAnchor, constant: -1),
+            nextBtn.widthAnchor.constraint(equalToConstant: 34),
+            nextBtn.heightAnchor.constraint(equalToConstant: 36),
+
+            playBtn.trailingAnchor.constraint(equalTo: nextBtn.leadingAnchor, constant: -2),
+            playBtn.centerYAnchor.constraint(equalTo: contentClip.centerYAnchor, constant: -1),
+            playBtn.widthAnchor.constraint(equalToConstant: 40),
+            playBtn.heightAnchor.constraint(equalToConstant: 40),
+
+            prevBtn.trailingAnchor.constraint(equalTo: playBtn.leadingAnchor, constant: -2),
+            prevBtn.centerYAnchor.constraint(equalTo: contentClip.centerYAnchor, constant: -1),
+            prevBtn.widthAnchor.constraint(equalToConstant: 34),
+            prevBtn.heightAnchor.constraint(equalToConstant: 36),
+
+            likeBtn.trailingAnchor.constraint(equalTo: prevBtn.leadingAnchor, constant: -2),
+            likeBtn.centerYAnchor.constraint(equalTo: contentClip.centerYAnchor, constant: -1),
+            likeBtn.widthAnchor.constraint(equalToConstant: 34),
+            likeBtn.heightAnchor.constraint(equalToConstant: 36),
+
+            progressTrack.leadingAnchor.constraint(equalTo: contentClip.leadingAnchor),
+            progressTrack.trailingAnchor.constraint(equalTo: contentClip.trailingAnchor),
+            progressTrack.bottomAnchor.constraint(equalTo: contentClip.bottomAnchor),
+            progressTrack.heightAnchor.constraint(equalToConstant: 3),
+
+            progressFill.leadingAnchor.constraint(equalTo: progressTrack.leadingAnchor),
+            progressFill.topAnchor.constraint(equalTo: progressTrack.topAnchor),
+            progressFill.bottomAnchor.constraint(equalTo: progressTrack.bottomAnchor),
+            pWidth
+        ])
+
+        let tap = UITapGestureRecognizer(target: self, action: #selector(onExpandTap))
+        tap.delegate = self
+        addGestureRecognizer(tap)
+    }
+
+    private func setupBackdrop() {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let glass = UIGlassEffect(style: .regular)
+            glass.isInteractive = true
+            glass.tintColor = UIColor(red: 0.06, green: 0.05, blue: 0.11, alpha: 0.44)
+            let outer = UIVisualEffectView(effect: glass)
+            outer.translatesAutoresizingMaskIntoConstraints = false
+            outer.cornerConfiguration = .capsule()
+            contentClip.cornerConfiguration = .capsule()
+            contentClip.addSubview(outer)
+            NSLayoutConstraint.activate([
+                outer.topAnchor.constraint(equalTo: contentClip.topAnchor),
+                outer.bottomAnchor.constraint(equalTo: contentClip.bottomAnchor),
+                outer.leadingAnchor.constraint(equalTo: contentClip.leadingAnchor),
+                outer.trailingAnchor.constraint(equalTo: contentClip.trailingAnchor)
+            ])
+            outerEffectView = outer
+            return
+        }
+        #endif
+
+        contentClip.layer.borderWidth = 1
+        contentClip.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
+        let blur = UIBlurEffect(style: .systemUltraThinMaterialDark)
+        let outer = UIVisualEffectView(effect: blur)
+        outer.translatesAutoresizingMaskIntoConstraints = false
+        outer.contentView.backgroundColor = UIColor(red: 0.05, green: 0.04, blue: 0.09, alpha: 0.48)
+        contentClip.addSubview(outer)
+        NSLayoutConstraint.activate([
+            outer.topAnchor.constraint(equalTo: contentClip.topAnchor),
+            outer.bottomAnchor.constraint(equalTo: contentClip.bottomAnchor),
+            outer.leadingAnchor.constraint(equalTo: contentClip.leadingAnchor),
+            outer.trailingAnchor.constraint(equalTo: contentClip.trailingAnchor)
+        ])
+        outerEffectView = outer
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let h = bounds.height
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            // cornerConfiguration = .capsule() handles rounding dynamically.
+        } else {
+            contentClip.layer.cornerRadius = h / 2
+        }
+        #else
+        contentClip.layer.cornerRadius = h / 2
+        #endif
+        shadowWrapper.layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: h / 2).cgPath
+        progressWidthConstraint?.constant = bounds.width * currentProgress
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if let v = touch.view, v is UIControl {
+            return false
+        }
+        return true
+    }
+
+    func applyState(
+        visible: Bool,
+        hasTrack: Bool,
+        trackId: String,
+        title: String,
+        artist: String,
+        artwork: String,
+        liked: Bool,
+        playing: Bool,
+        progress: Double,
+        accentHex: String,
+        emptyLabel: String,
+        frame: [String: Any]?
+    ) {
+        if let f = frame {
+            if let l = (f["left"] as? NSNumber)?.doubleValue { leadingConstraint?.constant = CGFloat(l) }
+            if let r = (f["right"] as? NSNumber)?.doubleValue { trailingConstraint?.constant = -CGFloat(r) }
+            if let b = (f["bottom"] as? NSNumber)?.doubleValue { bottomConstraint?.constant = -CGFloat(b) }
+            if let h = (f["height"] as? NSNumber)?.doubleValue, h > 30 { heightConstraint?.constant = CGFloat(h) }
+        }
+
+        if let parsed = NativeCapsuleTabBar.parseHexColor(accentHex) {
+            accentColor = parsed
+        }
+        playBtn.backgroundColor = accentColor
+        progressFill.backgroundColor = accentColor
+
+        coverBox.isHidden = !hasTrack
+        metaStack.isHidden = !hasTrack
+        likeBtn.isHidden = !hasTrack
+        emptyLabelView.isHidden = hasTrack
+        emptyLabelView.text = emptyLabel
+        progressTrack.isHidden = !hasTrack
+
+        titleLabel.text = title
+        artistLabel.text = artist.isEmpty ? "Latency" : artist
+        likeBtn.setImage(Self.makeHeartImage(filled: liked), for: .normal)
+        likeBtn.tintColor = liked ? accentColor : UIColor.white.withAlphaComponent(0.72)
+        playBtn.setImage(Self.makePlayImage(playing: playing), for: .normal)
+
+        currentProgress = CGFloat(max(0, min(1, progress)))
+        progressWidthConstraint?.constant = bounds.width * currentProgress
+
+        if !hasTrack {
+            currentTrackId = ""
+            currentArtworkKey = ""
+            coverImageView.image = nil
+        } else if trackId != currentTrackId || artwork != currentArtworkKey {
+            currentTrackId = trackId
+            currentArtworkKey = artwork
+            artworkToken += 1
+            let token = artworkToken
+            if artwork.isEmpty {
+                coverImageView.image = nil
+            } else {
+                bridge?.fetchArtworkImage(artwork) { [weak self] img in
+                    guard let self = self, token == self.artworkToken else { return }
+                    self.coverImageView.image = img
+                }
+            }
+        }
+
+        if visible != barVisible {
+            barVisible = visible
+            if visible {
+                isHidden = false
+                isUserInteractionEnabled = true
+                UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                    self.alpha = 1
+                    self.transform = .identity
+                }
+            } else {
+                isUserInteractionEnabled = false
+                UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseIn]) {
+                    self.alpha = 0
+                    self.transform = CGAffineTransform(translationX: 0, y: 16)
+                } completion: { finished in
+                    if finished && !self.barVisible {
+                        self.isHidden = true
+                    }
+                }
+            }
+        }
+    }
+
+    @objc private func onExpandTap() { onAction?("expand") }
+    @objc private func onLikeTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onAction?("toggleLike")
+    }
+    @objc private func onPrevTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onAction?("prev")
+    }
+    @objc private func onPlayTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onAction?("togglePlay")
+    }
+    @objc private func onNextTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onAction?("next")
+    }
+
+    private static func makeHeartImage(filled: Bool) -> UIImage {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 19, height: 19)).image { ctx in
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 9.5, y: 16.2))
+            p.addCurve(to: CGPoint(x: 2.2, y: 7.1), controlPoint1: CGPoint(x: 5.5, y: 13.0), controlPoint2: CGPoint(x: 2.2, y: 10.2))
+            p.addArc(withCenter: CGPoint(x: 5.8, y: 6.3), radius: 3.6, startAngle: .pi, endAngle: -0.25, clockwise: true)
+            p.addLine(to: CGPoint(x: 9.5, y: 5.2))
+            p.addArc(withCenter: CGPoint(x: 13.2, y: 6.3), radius: 3.6, startAngle: -.pi + 0.25, endAngle: 0, clockwise: true)
+            p.addCurve(to: CGPoint(x: 9.5, y: 16.2), controlPoint1: CGPoint(x: 16.8, y: 10.2), controlPoint2: CGPoint(x: 13.5, y: 13.0))
+            p.close()
+            if filled {
+                UIColor.white.setFill()
+                p.fill()
+            } else {
+                UIColor.white.setStroke()
+                p.lineWidth = 1.65
+                p.lineJoin = .round
+                p.stroke()
+            }
+            _ = ctx
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
+    private static func makeSkipImage(next: Bool) -> UIImage {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 18, height: 18)).image { ctx in
+            let cg = ctx.cgContext
+            if !next {
+                cg.translateBy(x: 18, y: 0)
+                cg.scaleBy(x: -1, y: 1)
+            }
+            UIColor.white.setFill()
+            let tri = UIBezierPath()
+            tri.move(to: CGPoint(x: 3.5, y: 3.8))
+            tri.addLine(to: CGPoint(x: 12.2, y: 9))
+            tri.addLine(to: CGPoint(x: 3.5, y: 14.2))
+            tri.close()
+            tri.fill()
+            UIBezierPath(roundedRect: CGRect(x: 13.2, y: 4.0, width: 2.0, height: 10.0), cornerRadius: 1.0).fill()
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
+    private static func makePlayImage(playing: Bool) -> UIImage {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 18, height: 18)).image { _ in
+            UIColor.white.setFill()
+            if playing {
+                UIBezierPath(roundedRect: CGRect(x: 4.2, y: 3.5, width: 3.4, height: 11.0), cornerRadius: 1.2).fill()
+                UIBezierPath(roundedRect: CGRect(x: 10.4, y: 3.5, width: 3.4, height: 11.0), cornerRadius: 1.2).fill()
+            } else {
+                let tri = UIBezierPath()
+                tri.move(to: CGPoint(x: 5.5, y: 3.2))
+                tri.addLine(to: CGPoint(x: 15.0, y: 9.0))
+                tri.addLine(to: CGPoint(x: 5.5, y: 14.8))
+                tri.close()
+                tri.fill()
+            }
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+}
+
+// MARK: - NativeCapsuleTabBar (iOS 26+ Liquid Glass / iOS <26 Translucent Capsule)
+
+final class NativeCapsuleTabBar: UIView {
+
+    private let tabIds = ["home", "library", "explore", "settings"]
+    private var tabLabels: [String: String] = [
+        "home": "Главная",
+        "library": "Библиотека",
+        "explore": "Поиск",
+        "settings": "Настройки"
+    ]
+
+    var onTabSelected: ((String) -> Void)?
+
+    private var activeTabId: String? = "home"
+    private var accentColor: UIColor = UIColor(red: 1.0, green: 0.18, blue: 0.33, alpha: 1.0)
+    private var barVisible = false
+
+    private var leadingConstraint: NSLayoutConstraint?
+    private var trailingConstraint: NSLayoutConstraint?
+    private var bottomConstraint: NSLayoutConstraint?
+    private var heightConstraint: NSLayoutConstraint?
+
+    private let shadowWrapper = UIView()
+    private let contentClip = UIView()
+    private var glassHostView: UIView?
+    private var outerEffectView: UIVisualEffectView?
+    private var activePillView: UIView = UIView()
+    private var activePillGlassEffectView: UIVisualEffectView?
+    private let stackView = UIStackView()
+    private var itemViews: [CapsuleTabItemView] = []
+
+    private var lastBarHeight: CGFloat = 60
+    private var panStartIndex: Int = 0
+    private var isPanning = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setupView()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupView()
+    }
+
+    func installConstraints(in host: UIView) {
+        translatesAutoresizingMaskIntoConstraints = false
+        let l = leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 13)
+        let r = trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -13)
+        let defaultBottom = -(min(host.safeAreaInsets.bottom, 14) + 6)
+        let b = bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: defaultBottom)
+        let h = heightAnchor.constraint(equalToConstant: 60)
+        leadingConstraint = l
+        trailingConstraint = r
+        bottomConstraint = b
+        heightConstraint = h
+        NSLayoutConstraint.activate([l, r, b, h])
+    }
+
+    private func setupView() {
+        backgroundColor = .clear
+
+        shadowWrapper.translatesAutoresizingMaskIntoConstraints = false
+        shadowWrapper.backgroundColor = .clear
+        shadowWrapper.layer.shadowColor = UIColor.black.cgColor
+        shadowWrapper.layer.shadowOpacity = 0.45
+        shadowWrapper.layer.shadowRadius = 20
+        shadowWrapper.layer.shadowOffset = CGSize(width: 0, height: 10)
+        addSubview(shadowWrapper)
+
+        contentClip.translatesAutoresizingMaskIntoConstraints = false
+        contentClip.backgroundColor = .clear
+        shadowWrapper.addSubview(contentClip)
+
+        NSLayoutConstraint.activate([
+            shadowWrapper.topAnchor.constraint(equalTo: topAnchor),
+            shadowWrapper.bottomAnchor.constraint(equalTo: bottomAnchor),
+            shadowWrapper.leadingAnchor.constraint(equalTo: leadingAnchor),
+            shadowWrapper.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+            contentClip.topAnchor.constraint(equalTo: shadowWrapper.topAnchor),
+            contentClip.bottomAnchor.constraint(equalTo: shadowWrapper.bottomAnchor),
+            contentClip.leadingAnchor.constraint(equalTo: shadowWrapper.leadingAnchor),
+            contentClip.trailingAnchor.constraint(equalTo: shadowWrapper.trailingAnchor)
+        ])
+
+        setupBackdropAndPill()
+
+        stackView.translatesAutoresizingMaskIntoConstraints = false
+        stackView.axis = .horizontal
+        stackView.distribution = .fillEqually
+        stackView.alignment = .fill
+        stackView.spacing = 2
+        contentClip.addSubview(stackView)
+
+        NSLayoutConstraint.activate([
+            stackView.topAnchor.constraint(equalTo: contentClip.topAnchor, constant: 4),
+            stackView.bottomAnchor.constraint(equalTo: contentClip.bottomAnchor, constant: -4),
+            stackView.leadingAnchor.constraint(equalTo: contentClip.leadingAnchor, constant: 4),
+            stackView.trailingAnchor.constraint(equalTo: contentClip.trailingAnchor, constant: -4)
+        ])
+
+        for (idx, id) in tabIds.enumerated() {
+            let item = CapsuleTabItemView(
+                tabId: id,
+                title: tabLabels[id] ?? id,
+                icon: Self.makeIcon(for: id)
+            )
+            item.tag = idx
+            item.addTarget(self, action: #selector(handleTap(_:)), for: .touchUpInside)
+            itemViews.append(item)
+            stackView.addArrangedSubview(item)
+        }
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.cancelsTouchesInView = false
+        addGestureRecognizer(pan)
+    }
+
+    private func setupBackdropAndPill() {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let containerEffect = UIGlassContainerEffect()
+            containerEffect.spacing = 8.0
+            let container = UIVisualEffectView(effect: containerEffect)
+            container.translatesAutoresizingMaskIntoConstraints = false
+            contentClip.addSubview(container)
+            NSLayoutConstraint.activate([
+                container.topAnchor.constraint(equalTo: contentClip.topAnchor),
+                container.bottomAnchor.constraint(equalTo: contentClip.bottomAnchor),
+                container.leadingAnchor.constraint(equalTo: contentClip.leadingAnchor),
+                container.trailingAnchor.constraint(equalTo: contentClip.trailingAnchor)
+            ])
+            glassHostView = container
+
+            let outerGlass = UIGlassEffect(style: .regular)
+            outerGlass.tintColor = UIColor(red: 0.06, green: 0.05, blue: 0.11, alpha: 0.42)
+            let outer = UIVisualEffectView(effect: outerGlass)
+            outer.translatesAutoresizingMaskIntoConstraints = false
+            outer.cornerConfiguration = .capsule()
+            container.contentView.addSubview(outer)
+            NSLayoutConstraint.activate([
+                outer.topAnchor.constraint(equalTo: container.contentView.topAnchor),
+                outer.bottomAnchor.constraint(equalTo: container.contentView.bottomAnchor),
+                outer.leadingAnchor.constraint(equalTo: container.contentView.leadingAnchor),
+                outer.trailingAnchor.constraint(equalTo: container.contentView.trailingAnchor)
+            ])
+            outerEffectView = outer
+
+            let pillGlass = UIGlassEffect(style: .regular)
+            pillGlass.isInteractive = true
+            pillGlass.tintColor = accentColor.withAlphaComponent(0.28)
+            let pill = UIVisualEffectView(effect: pillGlass)
+            pill.cornerConfiguration = .capsule()
+            pill.isUserInteractionEnabled = false
+            container.contentView.addSubview(pill)
+            activePillGlassEffectView = pill
+            activePillView = pill
+            return
+        }
+        #endif
+
+        // iOS < 26 fallback: pure translucent blur capsule without Liquid Glass
+        contentClip.layer.masksToBounds = true
+        contentClip.layer.borderWidth = 1
+        contentClip.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
+
+        let blur = UIBlurEffect(style: .systemUltraThinMaterialDark)
+        let outer = UIVisualEffectView(effect: blur)
+        outer.translatesAutoresizingMaskIntoConstraints = false
+        outer.contentView.backgroundColor = UIColor(red: 0.05, green: 0.04, blue: 0.09, alpha: 0.48)
+        contentClip.addSubview(outer)
+        NSLayoutConstraint.activate([
+            outer.topAnchor.constraint(equalTo: contentClip.topAnchor),
+            outer.bottomAnchor.constraint(equalTo: contentClip.bottomAnchor),
+            outer.leadingAnchor.constraint(equalTo: contentClip.leadingAnchor),
+            outer.trailingAnchor.constraint(equalTo: contentClip.trailingAnchor)
+        ])
+        outerEffectView = outer
+
+        let pill = UIView()
+        pill.backgroundColor = accentColor.withAlphaComponent(0.22)
+        pill.layer.borderWidth = 1
+        pill.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
+        pill.isUserInteractionEnabled = false
+        contentClip.addSubview(pill)
+        activePillView = pill
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let h = bounds.height
+        if h > 0, abs(h - lastBarHeight) > 0.5 {
+            lastBarHeight = h
+        }
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            // cornerConfiguration = .capsule() handles rounding dynamically.
+        } else {
+            contentClip.layer.cornerRadius = h / 2
+            activePillView.layer.cornerRadius = max(0, (h - 8) / 2)
+        }
+        #else
+        contentClip.layer.cornerRadius = h / 2
+        activePillView.layer.cornerRadius = max(0, (h - 8) / 2)
+        #endif
+        shadowWrapper.layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: h / 2).cgPath
+        if !isPanning {
+            positionPill(animated: false)
+        }
+    }
+
+    func applyState(
+        activeTab: String?,
+        visible: Bool,
+        accentHex: String,
+        labels: [String: String],
+        frame: [String: Any]?
+    ) {
+        if let f = frame {
+            if let l = (f["left"] as? NSNumber)?.doubleValue { leadingConstraint?.constant = CGFloat(l) }
+            if let r = (f["right"] as? NSNumber)?.doubleValue { trailingConstraint?.constant = -CGFloat(r) }
+            if let b = (f["bottom"] as? NSNumber)?.doubleValue { bottomConstraint?.constant = -CGFloat(b) }
+            if let h = (f["height"] as? NSNumber)?.doubleValue, h > 30 { heightConstraint?.constant = CGFloat(h) }
+        }
+
+        if let parsed = Self.color(fromHex: accentHex) {
+            accentColor = parsed
+        }
+        if !labels.isEmpty {
+            for (k, v) in labels where !v.isEmpty {
+                tabLabels[k] = v
+            }
+            for item in itemViews {
+                item.setTitle(tabLabels[item.tabId] ?? item.tabId)
+            }
+        }
+
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), let pillEffectView = activePillGlassEffectView {
+            let glass = UIGlassEffect(style: .regular)
+            glass.isInteractive = true
+            glass.tintColor = accentColor.withAlphaComponent(0.28)
+            pillEffectView.effect = glass
+        } else {
+            activePillView.backgroundColor = accentColor.withAlphaComponent(0.22)
+        }
+        #else
+        activePillView.backgroundColor = accentColor.withAlphaComponent(0.22)
+        #endif
+
+        let tabChanged = activeTabId != activeTab
+        activeTabId = activeTab
+        for item in itemViews {
+            item.setActive(item.tabId == activeTab, accent: accentColor)
+        }
+        if tabChanged {
+            positionPill(animated: true, pulseGlass: true)
+        } else {
+            positionPill(animated: false)
+        }
+
+        if visible != barVisible {
+            barVisible = visible
+            if visible {
+                isHidden = false
+                isUserInteractionEnabled = true
+                UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                    self.alpha = 1
+                    self.transform = .identity
+                }
+            } else {
+                isUserInteractionEnabled = false
+                UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseIn]) {
+                    self.alpha = 0
+                    self.transform = CGAffineTransform(translationX: 0, y: 16)
+                } completion: { finished in
+                    if finished && !self.barVisible {
+                        self.isHidden = true
+                    }
+                }
+            }
+        }
+    }
+
+    private func targetFrameForActiveTab() -> CGRect? {
+        guard let active = activeTabId, let idx = tabIds.firstIndex(of: active), idx < itemViews.count else {
+            return nil
+        }
+        let item = itemViews[idx]
+        let rect = item.convert(item.bounds, to: contentClip)
+        guard rect.width > 0, rect.height > 0 else { return nil }
+        return rect
+    }
+
+    private func positionPill(animated: Bool, pulseGlass: Bool = false) {
+        guard let target = targetFrameForActiveTab() else {
+            if animated {
+                UIView.animate(withDuration: 0.2) { self.activePillView.alpha = 0 }
+            } else {
+                activePillView.alpha = 0
+            }
+            return
+        }
+
+        if !animated {
+            activePillView.transform = .identity
+            activePillView.frame = target
+            activePillView.alpha = 1
+            return
+        }
+
+        if activePillView.alpha < 0.05 || activePillView.bounds.width < 1 {
+            activePillView.frame = target
+            activePillView.transform = CGAffineTransform(scaleX: 0.85, y: 0.85)
+            UIView.animate(withDuration: 0.36, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.5, options: [.allowUserInteraction]) {
+                self.activePillView.alpha = 1
+                self.activePillView.transform = .identity
+            }
+            return
+        }
+
+        if pulseGlass {
+            // Liquid Glass droplet stretch & settle on tab switch
+            UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]) {
+                self.activePillView.transform = CGAffineTransform(scaleX: 1.12, y: 1.07)
+            }
+        }
+        UIView.animate(
+            withDuration: 0.46,
+            delay: 0,
+            usingSpringWithDamping: 0.70,
+            initialSpringVelocity: 0.55,
+            options: [.allowUserInteraction, .beginFromCurrentState]
+        ) {
+            self.activePillView.alpha = 1
+            self.activePillView.bounds = CGRect(origin: .zero, size: target.size)
+            self.activePillView.center = CGPoint(x: target.midX, y: target.midY)
+            self.activePillView.transform = .identity
+        }
+    }
+
+    @objc private func handleTap(_ sender: CapsuleTabItemView) {
+        selectTab(at: sender.tag, haptic: true)
+    }
+
+    @objc private func handlePan(_ gr: UIPanGestureRecognizer) {
+        let loc = gr.location(in: stackView)
+        let count = itemViews.count
+        guard count > 0, stackView.bounds.width > 0 else { return }
+
+        switch gr.state {
+        case .began:
+            isPanning = true
+            panStartIndex = activeTabId.flatMap { tabIds.firstIndex(of: $0) } ?? 0
+            UIView.animate(withDuration: 0.15, options: [.allowUserInteraction]) {
+                self.activePillView.transform = CGAffineTransform(scaleX: 1.10, y: 1.08)
+            }
+        case .changed:
+            let pillW = (stackView.bounds.width - CGFloat(count - 1) * 2) / CGFloat(count)
+            let minX = stackView.frame.minX + pillW / 2
+            let maxX = stackView.frame.maxX - pillW / 2
+            let clampedX = min(maxX, max(minX, stackView.frame.minX + loc.x))
+            activePillView.alpha = 1
+            activePillView.bounds = CGRect(x: 0, y: 0, width: pillW, height: stackView.bounds.height)
+            activePillView.center = CGPoint(x: clampedX, y: stackView.frame.midY)
+            let hoverIdx = min(count - 1, max(0, Int((loc.x / stackView.bounds.width) * CGFloat(count))))
+            for (i, item) in itemViews.enumerated() {
+                item.setActive(i == hoverIdx, accent: accentColor)
+            }
+        case .ended, .cancelled:
+            isPanning = false
+            let idx = min(count - 1, max(0, Int((loc.x / stackView.bounds.width) * CGFloat(count))))
+            selectTab(at: idx, haptic: idx != panStartIndex)
+        default:
+            isPanning = false
+            positionPill(animated: true)
+        }
+    }
+
+    private func selectTab(at idx: Int, haptic: Bool) {
+        guard idx >= 0, idx < tabIds.count else { return }
+        let id = tabIds[idx]
+        if haptic {
+            let gen = UIImpactFeedbackGenerator(style: .light)
+            gen.impactOccurred()
+        }
+        activeTabId = id
+        for item in itemViews {
+            item.setActive(item.tabId == id, accent: accentColor)
+        }
+        positionPill(animated: true, pulseGlass: true)
+        onTabSelected?(id)
+    }
+
+    static func parseHexColor(_ hex: String) -> UIColor? {
+        var s = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("#") { s.removeFirst() }
+        guard s.count == 6, let val = UInt64(s, radix: 16) else { return nil }
+        return UIColor(
+            red: CGFloat((val >> 16) & 0xff) / 255.0,
+            green: CGFloat((val >> 8) & 0xff) / 255.0,
+            blue: CGFloat(val & 0xff) / 255.0,
+            alpha: 1.0
+        )
+    }
+
+    private static func color(fromHex hex: String) -> UIColor? {
+        return parseHexColor(hex)
+    }
+
+    private static func makeIcon(for id: String) -> UIImage {
+        let size = CGSize(width: 22, height: 22)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let img = renderer.image { ctx in
+            let cg = ctx.cgContext
+            cg.setStrokeColor(UIColor.white.cgColor)
+            cg.setFillColor(UIColor.white.cgColor)
+            cg.setLineWidth(1.75)
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+
+            switch id {
+            case "home":
+                // Matches HomeIcon (24x24 scaled to 22x22)
+                let s: CGFloat = 22.0 / 24.0
+                cg.scaleBy(x: s, y: s)
+                let p = UIBezierPath()
+                p.move(to: CGPoint(x: 3.5, y: 10.5))
+                p.addLine(to: CGPoint(x: 12, y: 3.5))
+                p.addLine(to: CGPoint(x: 20.5, y: 10.5))
+                p.addLine(to: CGPoint(x: 20.5, y: 19.5))
+                p.addQuadCurve(to: CGPoint(x: 19, y: 21), controlPoint: CGPoint(x: 20.5, y: 21))
+                p.addLine(to: CGPoint(x: 15, y: 21))
+                p.addLine(to: CGPoint(x: 15, y: 14.5))
+                p.addLine(to: CGPoint(x: 9, y: 14.5))
+                p.addLine(to: CGPoint(x: 9, y: 21))
+                p.addLine(to: CGPoint(x: 5, y: 21))
+                p.addQuadCurve(to: CGPoint(x: 3.5, y: 19.5), controlPoint: CGPoint(x: 3.5, y: 21))
+                p.close()
+                p.lineWidth = 1.85
+                p.lineJoin = .round
+                p.stroke()
+            case "library":
+                // Matches SidebarLibraryIcon (24x24 scaled to 22x22)
+                let s: CGFloat = 22.0 / 24.0
+                cg.scaleBy(x: s, y: s)
+                let r1 = UIBezierPath(roundedRect: CGRect(x: 3.2, y: 4.2, width: 4.2, height: 15.6), cornerRadius: 1.3)
+                r1.lineWidth = 1.75
+                r1.stroke()
+                let r2 = UIBezierPath(roundedRect: CGRect(x: 9.5, y: 4.2, width: 4.2, height: 15.6), cornerRadius: 1.3)
+                r2.lineWidth = 1.75
+                r2.stroke()
+                let p = UIBezierPath()
+                p.move(to: CGPoint(x: 15.8, y: 5.2))
+                p.addLine(to: CGPoint(x: 19.6, y: 4.3))
+                p.addLine(to: CGPoint(x: 21.1, y: 19.2))
+                p.addLine(to: CGPoint(x: 16.9, y: 19.9))
+                p.close()
+                p.lineWidth = 1.75
+                p.lineJoin = .round
+                p.stroke()
+            case "explore":
+                // Matches CompassIcon (24x24 scaled to 22x22)
+                let s: CGFloat = 22.0 / 24.0
+                cg.scaleBy(x: s, y: s)
+                let circle = UIBezierPath(ovalIn: CGRect(x: 3, y: 3, width: 18, height: 18))
+                circle.lineWidth = 1.8
+                circle.stroke()
+                let needle = UIBezierPath()
+                needle.move(to: CGPoint(x: 15.6, y: 8.4))
+                needle.addLine(to: CGPoint(x: 13.4, y: 13.4))
+                needle.addLine(to: CGPoint(x: 8.4, y: 15.6))
+                needle.addLine(to: CGPoint(x: 10.6, y: 10.6))
+                needle.close()
+                needle.lineWidth = 1.65
+                needle.lineJoin = .round
+                needle.stroke()
+            default:
+                // Settings gear matching SettingsIcon
+                let c = CGPoint(x: 11, y: 11)
+                let inner = UIBezierPath(arcCenter: c, radius: 3.1, startAngle: 0, endAngle: .pi * 2, clockwise: true)
+                inner.lineWidth = 1.7
+                inner.stroke()
+                let gear = UIBezierPath()
+                let teeth = 8
+                let rOuter: CGFloat = 8.4
+                let rInner: CGFloat = 6.3
+                for i in 0..<(teeth * 2) {
+                    let a0 = CGFloat(i) * (.pi / CGFloat(teeth))
+                    let r = (i % 2 == 0) ? rOuter : rInner
+                    let pt = CGPoint(x: c.x + cos(a0) * r, y: c.y + sin(a0) * r)
+                    if i == 0 { gear.move(to: pt) } else { gear.addLine(to: pt) }
+                }
+                gear.close()
+                gear.lineWidth = 1.6
+                gear.lineJoin = .round
+                gear.stroke()
+            }
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+}
+
+private final class CapsuleTabItemView: UIControl {
+    let tabId: String
+    private let iconView = UIImageView()
+    private let titleLabel = UILabel()
+
+    init(tabId: String, title: String, icon: UIImage) {
+        self.tabId = tabId
+        super.init(frame: .zero)
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.image = icon
+        iconView.contentMode = .scaleAspectFit
+        iconView.tintColor = UIColor.white.withAlphaComponent(0.68)
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.text = title
+        titleLabel.font = UIFont.systemFont(ofSize: 10, weight: .semibold)
+        titleLabel.textAlignment = .center
+        titleLabel.textColor = UIColor.white.withAlphaComponent(0.68)
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.8
+
+        addSubview(iconView)
+        addSubview(titleLabel)
+
+        NSLayoutConstraint.activate([
+            iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            iconView.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            iconView.widthAnchor.constraint(equalToConstant: 21),
+            iconView.heightAnchor.constraint(equalToConstant: 21),
+
+            titleLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 2),
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setTitle(_ title: String) {
+        titleLabel.text = title
+    }
+
+    func setActive(_ active: Bool, accent: UIColor) {
+        let color = active ? accent : UIColor.white.withAlphaComponent(0.68)
+        UIView.transition(with: titleLabel, duration: 0.16, options: .transitionCrossDissolve) {
+            self.titleLabel.textColor = color
+        }
+        iconView.tintColor = color
     }
 }
 

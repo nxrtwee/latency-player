@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { usePlayer } from '@renderer/store'
+import { usePlayer, type Source } from '@renderer/store'
 import { CustomScroll } from '@renderer/components/CustomScroll'
 import { TrackList } from '@renderer/components/TrackList'
-import { HomePage } from '@renderer/components/HomePage'
+import { MobileHomePage } from './MobileHomePage'
 import { ExplorePage } from '@renderer/components/ExplorePage'
 import { ActivityPage } from '@renderer/components/ActivityPage'
 import { ArtistPage } from '@renderer/components/ArtistPage'
@@ -20,6 +20,7 @@ import { RadioSetup } from '@renderer/components/RadioSetup'
 import { UnavailableTrackModal } from '@renderer/components/UnavailableTrackModal'
 import { BgFraming } from '@renderer/components/BgFraming'
 import { Splash } from '@renderer/components/Splash'
+import { DynamicCoverGlow, useDynamicThemeSync } from '@renderer/components/DynamicCoverGlow'
 import { TopBar } from './shell/TopBar'
 import { Drawer } from './shell/Drawer'
 import { BottomTabs } from './shell/BottomTabs'
@@ -67,10 +68,9 @@ export function MobileApp(): JSX.Element {
   const eqOpen = usePlayer((s) => s.eqOpen)
   const radioSetupOpen = usePlayer((s) => s.radioSetupOpen)
   const framingOpen = usePlayer((s) => s.framingOpen)
+  const altSourceOpen = usePlayer((s) => s.altSourcePickerTrack !== null)
 
   const theme = usePlayer((s) => s.theme)
-  const skin = usePlayer((s) => s.skin)
-  const visual = usePlayer((s) => s.visual)
   const graphics = usePlayer((s) => s.graphics)
   const lyricsSize = usePlayer((s) => s.lyricsSize)
   const compact = usePlayer((s) => s.compact)
@@ -98,21 +98,22 @@ export function MobileApp(): JSX.Element {
   const probeAvailability = usePlayer((s) => s.probeAvailability)
   const resumeSession = usePlayer((s) => s.resumeSession)
 
-  // Same attribute matrix the desktop sets (App.tsx), minus the two flags that
-  // describe an Electron window: `data-hwaccel` is pinned to 1 (a phone browser
-  // always composites on the GPU) and there is no window to relaunch anyway.
+  useDynamicThemeSync()
+
+  // Mobile uses its own dedicated theme (`nextgen` + `universal` base tokens
+  // overridden by portrait.css) while preserving the user's accent palette.
   useEffect(() => {
     const root = document.documentElement
     root.setAttribute('data-theme', theme)
-    root.setAttribute('data-skin', skin)
-    root.setAttribute('data-visual', visual)
+    root.setAttribute('data-skin', 'nextgen')
+    root.setAttribute('data-visual', 'universal')
     root.setAttribute('data-graphics', graphics)
     root.setAttribute('data-hwaccel', '1')
     root.setAttribute('data-compact', compact ? '1' : '0')
     root.setAttribute('data-lyrics', lyricsSize)
     if (theme === 'custom') root.style.setProperty('--accent', customAccent)
-    else root.style.removeProperty('--accent')
-  }, [theme, skin, visual, graphics, compact, lyricsSize, customAccent])
+    else if (theme !== 'dynamic') root.style.removeProperty('--accent')
+  }, [theme, graphics, compact, lyricsSize, customAccent])
 
   // Interface scale — the Settings slider only writes the pref; the viewport
   // rewrite lives in the phone shell (uiScale.ts explains why it is the viewport
@@ -214,38 +215,120 @@ export function MobileApp(): JSX.Element {
               ? `in-${infoService}`
               : source
 
+  // Classic iOS navigation controller push / pop transitions:
+  // State is adjusted synchronously during render when `viewKey` changes so there is
+  // zero 1-frame flash before the animation starts, and the departing screen keeps its
+  // exact React key & scroll position in slot[0] while sliding away.
+  type PageSlot = { key: string; source: Source; role: 'idle' | 'entering' | 'leaving'; dir: 'push' | 'pop'; seq: number }
+  const transSeqRef = useRef(0)
+  const [pageSlots, setPageSlots] = useState<PageSlot[]>(() => [
+    { key: viewKey, source, role: 'idle', dir: 'push', seq: 0 }
+  ])
+  const currentSlot = pageSlots.find((s) => s.role !== 'leaving') ?? pageSlots[pageSlots.length - 1]
+  if (currentSlot.key !== viewKey) {
+    transSeqRef.current += 1
+    const seq = transSeqRef.current
+    const dir = usePlayer.getState().navDirection
+    setPageSlots([
+      { key: currentSlot.key, source: currentSlot.source, role: 'leaving', dir, seq },
+      { key: viewKey, source, role: 'entering', dir, seq }
+    ])
+  }
+
+  const finishTransition = (seq: number): void => {
+    setPageSlots((prev) => {
+      const entering = prev.find((s) => s.role === 'entering' && s.seq === seq)
+      if (!entering) return prev
+      return [{ key: entering.key, source: entering.source, role: 'idle', dir: entering.dir, seq }]
+    })
+  }
+
+  const activeTransitionSeq = pageSlots.find((s) => s.role === 'entering')?.seq ?? null
+  useEffect(() => {
+    if (activeTransitionSeq === null) return
+    const timer = setTimeout(() => finishTransition(activeTransitionSeq), 460)
+    return () => clearTimeout(timer)
+  }, [activeTransitionSeq])
+
+  const chromeHidden =
+    !splashDone ||
+    drawerOpen ||
+    lyricsOpen ||
+    settingsOpen ||
+    eqOpen ||
+    radioSetupOpen ||
+    framingOpen ||
+    altSourceOpen
+
+  const renderPageContent = (s: Source): JSX.Element =>
+    s === 'home' ? (
+      <MobileHomePage />
+    ) : s === 'explore' ? (
+      <ExplorePage />
+    ) : s === 'activity' ? (
+      <ActivityPage />
+    ) : s === 'artist' ? (
+      <ArtistPage />
+    ) : s === 'album' ? (
+      <AlbumPage />
+    ) : s === 'mix' ? (
+      <MixPage />
+    ) : s === 'wave' ? (
+      <WavePage />
+    ) : s === 'info' ? (
+      <InfoPage />
+    ) : s === 'profile' ? (
+      <ProfilePage />
+    ) : s === 'comments' ? (
+      <CommentsPage />
+    ) : s === 'library' ? (
+      <LibraryPage />
+    ) : (
+      <TrackList />
+    )
+
   const page = (
-    <CustomScroll key={viewKey}>
-      {source === 'home' ? (
-        <HomePage />
-      ) : source === 'explore' ? (
-        <ExplorePage />
-      ) : source === 'activity' ? (
-        <ActivityPage />
-      ) : source === 'artist' ? (
-        <ArtistPage />
-      ) : source === 'album' ? (
-        <AlbumPage />
-      ) : source === 'mix' ? (
-        <MixPage />
-      ) : source === 'wave' ? (
-        <WavePage />
-      ) : source === 'info' ? (
-        <InfoPage />
-      ) : source === 'profile' ? (
-        <ProfilePage />
-      ) : source === 'comments' ? (
-        <CommentsPage />
-      ) : source === 'library' ? (
-        <LibraryPage />
-      ) : (
-        <TrackList />
-      )}
-    </CustomScroll>
+    <div className="m-page-stage">
+      {pageSlots.map((slot) => {
+        const animClass =
+          slot.role === 'entering'
+            ? slot.dir === 'pop'
+              ? 'm-page-pop-in'
+              : 'm-page-push-in'
+            : slot.role === 'leaving'
+              ? slot.dir === 'pop'
+                ? 'm-page-pop-out'
+                : 'm-page-push-out'
+              : ''
+        const showDimIn = slot.role === 'leaving' && slot.dir === 'push'
+        const showDimOut = slot.role === 'entering' && slot.dir === 'pop'
+        return (
+          <div
+            key={slot.key}
+            className={`m-page-layer ${animClass}`}
+            aria-hidden={slot.role === 'leaving' ? true : undefined}
+            onAnimationEnd={(e) => {
+              if (
+                slot.role === 'entering' &&
+                e.target === e.currentTarget &&
+                (e.animationName === 'mPushIn' || e.animationName === 'mPopIn')
+              ) {
+                finishTransition(slot.seq)
+              }
+            }}
+          >
+            <CustomScroll>{renderPageContent(slot.source)}</CustomScroll>
+            {showDimIn && <div className="m-page-dim m-page-dim-in" aria-hidden />}
+            {showDimOut && <div className="m-page-dim m-page-dim-out" aria-hidden />}
+          </div>
+        )
+      })}
+    </div>
   )
 
   return (
     <div className={`app ${showInterfaceBg ? 'has-bg' : ''}`}>
+      <DynamicCoverGlow />
       {showInterfaceBg && (
         <div className="app-bg">
           {bgKind === 'video' ? (
@@ -293,8 +376,8 @@ export function MobileApp(): JSX.Element {
       {/* Root-level chrome: `.app > .app-body` is a z-index:1 stacking context,
           so anything that must paint over the page (capsule 30, tabs 31, drawer
           38, fullscreen player 40, modals 60) has to be a sibling of it. */}
-      <PlayerDock />
-      <BottomTabs />
+      <PlayerDock chromeHidden={chromeHidden} />
+      <BottomTabs chromeHidden={chromeHidden} />
       <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
 
       {lyricsOpen && <LyricsView />}

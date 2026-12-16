@@ -12,6 +12,7 @@ import { usePlayer } from '../store'
 import { useT } from '../i18n'
 import { formatTime } from '../util'
 import { Waveform } from './Waveform'
+import { Slider } from './Slider'
 import { OverlayScrollbar } from './OverlayScrollbar'
 import { grabScroll } from '../grabScroll'
 import { extractPalette, type Palette } from '../palette'
@@ -219,6 +220,7 @@ export function LyricsView(): JSX.Element {
   const playbackSpeed = usePlayer((s) => s.playbackSpeed)
   const stepPlaybackSpeed = usePlayer((s) => s.stepPlaybackSpeed)
   const setPlaybackSpeed = usePlayer((s) => s.setPlaybackSpeed)
+  const disableVisualizers = usePlayer((s) => s.disableVisualizers)
   const [speedMenuOpen, setSpeedMenuOpen] = useState(false)
   const speedWrapRef = useRef<HTMLDivElement>(null)
 
@@ -1447,15 +1449,26 @@ export function LyricsView(): JSX.Element {
 
       <div className="fsplayer-controls">
         <span className="pb-time">{formatTime(positionSec)}</span>
-        <Waveform
-          className="fsplayer-wave"
-          seed={track?.id ?? 'latency'}
-          positionSec={positionSec}
-          durationSec={durationSec}
-          onSeek={seek}
-          bars={120}
-          reactivity={0.85}
-        />
+        {disableVisualizers ? (
+          <Slider
+            className="fsplayer-seek-slider"
+            value={positionSec}
+            max={durationSec || 1}
+            step={0.1}
+            onChange={seek}
+            ariaLabel="Seek"
+          />
+        ) : (
+          <Waveform
+            className="fsplayer-wave"
+            seed={track?.id ?? 'latency'}
+            positionSec={positionSec}
+            durationSec={durationSec}
+            onSeek={seek}
+            bars={120}
+            reactivity={0.85}
+          />
+        )}
         <span className="pb-time">{formatTime(durationSec)}</span>
         <div className="fsplayer-transport">
           {COARSE_POINTER && (

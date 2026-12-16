@@ -34,8 +34,10 @@ export const DEFAULT_RADIO_CONFIG: RadioConfig = {
 
 /** How many seeds one batch expands. More = more variety per batch, more requests. */
 const FANOUT = 4
-/** Tracks served recently, so a later batch can avoid repeating them straight away. */
-const SEEN_CAP = 400
+/** Recent history window for radio cooldown so tracks can return later without repeating constantly. */
+const SEEN_CAP = 140
+/** Immediate cooldown: the last ~16 served tracks are held back from repeating back-to-back. */
+const RECENT_COOLDOWN = 16
 const SEEN_KEY = 'lp.radioSeen'
 
 export function parseRadioConfig(raw: string | null): RadioConfig | null {
@@ -58,24 +60,88 @@ export function parseRadioConfig(raw: string | null): RadioConfig | null {
   }
 }
 
-export function readSeen(): Set<string> {
+export function readSeenList(): string[] {
   try {
     const raw = localStorage.getItem(SEEN_KEY)
-    const arr = raw ? (JSON.parse(raw) as string[]) : []
-    return new Set(Array.isArray(arr) ? arr : [])
+    const arr = raw ? (JSON.parse(raw) as unknown) : []
+    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string') : []
   } catch {
-    return new Set()
+    return []
+  }
+}
+
+export function readSeen(): Set<string> {
+  return new Set(readSeenList())
+}
+
+export function resetSeen(keepIds: string[] = []): void {
+  try {
+    if (keepIds.length === 0) {
+      localStorage.removeItem(SEEN_KEY)
+    } else {
+      localStorage.setItem(SEEN_KEY, JSON.stringify(keepIds.slice(-RECENT_COOLDOWN)))
+    }
+  } catch {
+    /* non-fatal */
   }
 }
 
 export function rememberSeen(ids: string[]): void {
   try {
-    const merged = [...readSeen(), ...ids]
-    // Keep the tail: the most recently served ids are the ones worth avoiding.
+    const idSet = new Set(ids)
+    const existing = readSeenList().filter((id) => !idSet.has(id))
+    const merged = [...existing, ...ids]
+    // Keep the tail in chronological order: oldest at front, most recently played at back.
     localStorage.setItem(SEEN_KEY, JSON.stringify(merged.slice(-SEEN_CAP)))
   } catch {
     /* non-fatal */
   }
+}
+
+/**
+ * Filter/order candidates using soft cooldown instead of a permanent ban:
+ * - Unseen tracks go first (`fresh`) so waves always start with new music.
+ * - Older previously played tracks (`revisit`, outside the last 16) can trickle
+ *   back in (~20% mix, or more when fresh candidates are scarce).
+ * - Only if nothing else exists do we fall back to tracks in immediate cooldown.
+ */
+export function selectRadioTracks(
+  candidates: Track[],
+  excludeIds?: Set<string>,
+  preferFreshOver?: Set<string>
+): Track[] {
+  const seenList = readSeenList()
+  const cutoff = Math.max(0, seenList.length - RECENT_COOLDOWN)
+  const hotCooldown = new Set(seenList.slice(cutoff))
+  const olderSeen = new Set(seenList.slice(0, cutoff))
+
+  const fresh: Track[] = []
+  const revisit: Track[] = []
+  const cooling: Track[] = []
+  const dedup = new Set<string>()
+
+  for (const t of candidates) {
+    if (!t?.id || dedup.has(t.id) || excludeIds?.has(t.id)) continue
+    dedup.add(t.id)
+    if (hotCooldown.has(t.id)) {
+      cooling.push(t)
+    } else if (olderSeen.has(t.id) || preferFreshOver?.has(t.id)) {
+      revisit.push(t)
+    } else {
+      fresh.push(t)
+    }
+  }
+
+  const shFresh = shuffled(fresh)
+  const shRevisit = shuffled(revisit)
+  const revisitQuota =
+    shFresh.length >= 10
+      ? Math.min(shRevisit.length, Math.max(2, Math.floor(shFresh.length * 0.22)))
+      : shRevisit.length
+
+  const picked = [...shFresh, ...shRevisit.slice(0, revisitQuota)]
+  if (picked.length > 0) return picked
+  return cooling.slice(0, Math.max(1, cooling.length))
 }
 
 /** The liked tracks a config points at. `likes` arrives newest-first. */
@@ -153,11 +219,19 @@ interface RadioApi {
  * batches differ; asking for the artist as well as the track is what keeps the result
  * from being only the exact tracks that were chosen.
  */
+export interface GatherOptions {
+  /** Soft-avoid ids (e.g. previous wave queue / just-played tracks) so new runs start fresh. */
+  preferFreshOver?: Set<string>
+  /** Ids already present in the active queue that must not be duplicated right now. */
+  excludeIds?: Set<string>
+}
+
 export async function gatherCandidates(
   seeds: Track[],
   cfg: RadioConfig,
   api: RadioApi,
-  ymAvailable: boolean
+  ymAvailable: boolean,
+  options?: GatherOptions
 ): Promise<Track[]> {
   const usable = seeds.filter((t) => inScope(t, cfg.scope) && (t.providerId !== 'yandex' || ymAvailable))
   if (!usable.length) return []
@@ -209,13 +283,6 @@ export async function gatherCandidates(
     })
   )
 
-  const seen = readSeen()
-  const byId = new Map<string, Track>()
-  for (const t of batches.flat()) {
-    if (!t?.id || byId.has(t.id)) continue
-    if (!inScope(t, cfg.scope)) continue
-    if (seen.has(t.id)) continue
-    byId.set(t.id, t)
-  }
-  return [...byId.values()]
+  const inScopeTracks = batches.flat().filter((t) => t?.id && inScope(t, cfg.scope))
+  return selectRadioTracks(inScopeTracks, options?.excludeIds, options?.preferFreshOver)
 }

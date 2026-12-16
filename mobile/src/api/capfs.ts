@@ -69,7 +69,13 @@ export const MAX_BRIDGE_BYTES = 6 * 1024 * 1024
  */
 export function toFileUri(url: string): string {
   const at = url.indexOf('/_capacitor_file_/')
-  return at >= 0 ? `file://${url.slice(at + '/_capacitor_file_'.length)}` : url
+  if (at < 0) return url
+  const rawPath = url.slice(at + '/_capacitor_file_'.length)
+  try {
+    return `file://${decodeURIComponent(rawPath)}`
+  } catch {
+    return `file://${rawPath}`
+  }
 }
 
 /** Session cache for `streamUrlFor`: does the local server actually serve files? */
@@ -140,6 +146,17 @@ export function base64ToBlob(b64: string, type: string): Blob {
   const bytes = new Uint8Array(len)
   for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i)
   return new Blob([bytes], { type })
+}
+
+/** Uint8Array -> base64 (chunked to avoid stack overflow on large audio buffers). */
+export function bytesToBase64(bytes: Uint8Array): string {
+  const CHUNK = 0x8000
+  const parts: string[] = []
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    const sub = bytes.subarray(i, Math.min(i + CHUNK, bytes.length))
+    parts.push(String.fromCharCode.apply(null, Array.from(sub)))
+  }
+  return btoa(parts.join(''))
 }
 
 /** Blob/File -> base64 (no data: prefix), for Filesystem.writeFile. */

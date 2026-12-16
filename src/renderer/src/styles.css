@@ -38,9 +38,9 @@
   --accent-2: #ff6cdb;
   --accent-soft: rgba(255, 72, 208, 0.16);
 }
-/* Custom accent: --accent is set inline (from the user's color); we derive the
-   lighter hover tint and the soft wash from it so one picker drives the palette. */
-[data-theme='custom'] {
+/* Custom & dynamic themes: --accent is set inline from the picker or active cover. */
+[data-theme='custom'],
+[data-theme='dynamic'] {
   --accent-2: color-mix(in srgb, var(--accent) 76%, white);
   --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
 }
@@ -7953,4 +7953,140 @@ html[data-win-zoom-low='1'] .pb-time {
 html[data-win-zoom-low='1'] .np-speed-pill {
   font-size: 11.5px;
   padding: 3px 9px;
+}
+
+/* ---- Standard progress slider fallbacks when visualizers are disabled ---- */
+.np-seek-slider {
+  width: 100%;
+  margin: 10px 0 6px;
+}
+.fsplayer-seek-slider {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+}
+
+/* ---- Dynamic Cover Glow Theme (full-screen atmospheric wash + orbiting source) ---- */
+.dyn-glow-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background: #06060b;
+}
+
+.dyn-glow-base {
+  position: absolute;
+  inset: -6%;
+  background:
+    radial-gradient(
+      90% 80% at 20% 18%,
+      color-mix(in srgb, var(--dyn-c3, #18142b) 24%, transparent) 0%,
+      transparent 72%
+    ),
+    radial-gradient(
+      85% 75% at 82% 84%,
+      color-mix(in srgb, var(--dyn-c2, var(--accent-2)) 11%, transparent) 0%,
+      transparent 74%
+    ),
+    linear-gradient(
+      155deg,
+      color-mix(in srgb, var(--dyn-c3, #18142b) 22%, #06060b) 0%,
+      #06060b 54%,
+      color-mix(in srgb, var(--dyn-c1, var(--accent)) 8%, #06060b) 100%
+    );
+}
+
+.dyn-glow-orbit {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 138vmax;
+  height: 138vmax;
+  margin-left: -69vmax;
+  margin-top: -69vmax;
+  animation: dynGlowOrbit 26s linear infinite;
+  will-change: transform;
+}
+
+.dyn-glow-orbit-rev {
+  width: 126vmax;
+  height: 126vmax;
+  margin-left: -63vmax;
+  margin-top: -63vmax;
+  animation: dynGlowOrbitRev 34s linear infinite;
+}
+
+.dyn-glow-lobe {
+  position: absolute;
+  border-radius: 50%;
+}
+
+.dyn-glow-source-a {
+  top: 6%;
+  left: 14%;
+  width: 48%;
+  height: 48%;
+  background: radial-gradient(
+    circle at center,
+    color-mix(in srgb, var(--dyn-c1, var(--accent)) 27%, transparent) 0%,
+    color-mix(in srgb, var(--dyn-c1, var(--accent)) 10%, transparent) 42%,
+    transparent 70%
+  );
+}
+
+.dyn-glow-source-c {
+  bottom: 10%;
+  left: 24%;
+  width: 44%;
+  height: 44%;
+  background: radial-gradient(
+    circle at center,
+    color-mix(in srgb, var(--dyn-c3, #2a1b54) 30%, transparent) 0%,
+    color-mix(in srgb, var(--dyn-c3, #2a1b54) 11%, transparent) 44%,
+    transparent 72%
+  );
+}
+
+.dyn-glow-source-b {
+  bottom: 10%;
+  right: 12%;
+  width: 46%;
+  height: 46%;
+  background: radial-gradient(
+    circle at center,
+    color-mix(in srgb, var(--dyn-c2, var(--accent-2)) 24%, transparent) 0%,
+    color-mix(in srgb, var(--dyn-c2, var(--accent-2)) 9%, transparent) 44%,
+    transparent 70%
+  );
+}
+
+@keyframes dynGlowOrbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes dynGlowOrbitRev {
+  from {
+    transform: rotate(360deg) scale(1);
+  }
+  50% {
+    transform: rotate(180deg) scale(1.06);
+  }
+  to {
+    transform: rotate(0deg) scale(1);
+  }
+}
+
+html[data-theme='dynamic'][data-skin='nextgen'] .content::before {
+  background: linear-gradient(180deg, rgba(10, 9, 18, 0.28), rgba(6, 6, 11, 0.44));
+}
+
+html:is([data-graphics='optimized'], [data-graphics='performance']) .dyn-glow-orbit {
+  animation: none;
 }

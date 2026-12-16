@@ -25,9 +25,10 @@ import {
   gatherCandidates,
   inScope,
   parseRadioConfig,
-  readSeen,
   rememberSeen,
+  resetSeen,
   resolveSeeds,
+  selectRadioTracks,
   DEFAULT_RADIO_CONFIG,
   type RadioConfig
 } from './radio'
@@ -102,7 +103,7 @@ export type LibraryFocus =
 export type WindowScaleMode = 'auto' | '100' | '90' | '85' | '80' | '75'
 export type InfoService = 'soundcloud' | 'yandex' | 'youtube' | 'spotify'
 export type SearchSource = 'soundcloud' | 'yandex' | 'youtube' | 'spotify'
-export type PlayedTrack = Track & { playedAt: number }
+export type PlayedTrack = Track & { playedAt: number; playCountLocal?: number }
 export interface Mix {
   id: string
   title: string
@@ -173,6 +174,8 @@ interface PlayerState {
   infoService: InfoService
   /** Places behind the current one, oldest first. Session-only (not persisted). */
   navBack: NavEntry[]
+  /** Direction of the latest navigation transition for mobile slide animations. */
+  navDirection: 'push' | 'pop'
 
   // library
   tracks: Track[]
@@ -304,6 +307,7 @@ interface PlayerState {
 
   // appearance
   theme: string
+  dynamicAccent: string
   skin: string
   // Visual is orthogonal to skin: 'default' keeps each skin's normal look,
   // 'universal' swaps the home surface for the bento dashboard + shows count
@@ -315,6 +319,7 @@ interface PlayerState {
   graphics: string
   // Frame-rate cap for the in-app visualizer/animations. 15–120; 120 = uncapped.
   fpsLimit: number
+  disableVisualizers: boolean
   customAccent: string
   customBg: string | null
   // Whether the global custom background is a still image or a video (mp4/webm…).
@@ -539,6 +544,7 @@ interface PlayerState {
   setVisual: (visual: string) => void
   setGraphics: (g: string) => void
   setFpsLimit: (n: number) => void
+  setDisableVisualizers: (v: boolean) => void
   setCustomAccent: (hex: string) => void
   pickBackground: () => Promise<void>
   pickBackgroundVideo: () => Promise<void>
@@ -1033,8 +1039,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
   }
 
   function recordRecent(track: Track): void {
+    const prev = get().recentlyPlayed.find((t) => t.id === track.id)
     const existing = get().recentlyPlayed.filter((t) => t.id !== track.id)
-    const recentlyPlayed = [{ ...track, playedAt: Date.now() }, ...existing].slice(0, RECENT_MAX)
+    const playCountLocal = (prev?.playCountLocal ?? (prev ? 1 : 0)) + 1
+    const recentlyPlayed = [{ ...track, playedAt: Date.now(), playCountLocal }, ...existing].slice(
+      0,
+      RECENT_MAX
+    )
     set({ recentlyPlayed })
     try {
       localStorage.setItem(RECENT_KEY, JSON.stringify(recentlyPlayed))
@@ -1074,10 +1085,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
           ? await window.api.ytmRelated(seed.id.slice(3))
           : await window.api.scRelated(seed.id.slice(3))
       const have = new Set(get().queue.map((t) => t.id))
-      const seen = readSeen()
-      let fresh = related.filter((t) => !have.has(t.id) && !seen.has(t.id))
-      // Everything already served? Better a repeat than silence.
-      if (fresh.length === 0) fresh = related.filter((t) => !have.has(t.id))
+      const fresh = selectRadioTracks(related, have)
       if (fresh.length === 0) {
         set({ autopilotLoading: false })
         return false
@@ -1141,20 +1149,18 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const related = isYt
         ? await window.api.ytmRelated(track.id.slice(3))
         : await window.api.scRelated(track.id.slice(3))
-      const seen = readSeen()
-      let pool = related.filter((t) => t.id !== track.id && !seen.has(t.id))
-      const branch = pool.length ? pool[Math.floor(Math.random() * pool.length)] : null
+      let candidates = related.filter((t) => t.id !== track.id)
+      const pickedFirst = selectRadioTracks(candidates, new Set([track.id]))
+      const branch = pickedFirst.length ? pickedFirst[Math.floor(Math.random() * pickedFirst.length)] : null
       if (branch && !isYt && branch.id.startsWith('sc:')) {
         try {
           const more = await window.api.scRelated(branch.id.slice(3))
-          const have = new Set([track.id, ...pool.map((t) => t.id)])
-          pool = [...pool, ...more.filter((t) => !have.has(t.id) && !seen.has(t.id))]
+          candidates = [...candidates, ...more]
         } catch {
           /* the first batch is enough */
         }
       }
-      // Nothing new left? Fall back to the plain list rather than refusing to play.
-      if (pool.length === 0) pool = related.filter((t) => t.id !== track.id)
+      const pool = selectRadioTracks(candidates, new Set([track.id]))
       const queue = arrangeRadio(pool, track)
       if (queue.length === 0) return
       rememberSeen(queue.map((t) => t.id))
@@ -1183,9 +1189,10 @@ export const usePlayer = create<PlayerState>((set, get) => {
     if (!seeds.length) return false
     set({ radioLoading: true })
     try {
-      const fresh = await gatherCandidates(seeds, cfg, window.api as never, get().ymAuth != null)
       const have = new Set(get().queue.map((t) => t.id))
-      const pool = fresh.filter((t) => !have.has(t.id))
+      const pool = await gatherCandidates(seeds, cfg, window.api as never, get().ymAuth != null, {
+        excludeIds: have
+      })
       if (pool.length === 0) {
         set({ radioLoading: false })
         return false
@@ -1751,11 +1758,19 @@ export const usePlayer = create<PlayerState>((set, get) => {
    * page you are already on (tapping a tab twice, reopening the same artist) out of
    * the history — so back always moves.
    */
+  const ROOT_TAB_ORDER: Record<string, number> = { home: 0, library: 1, explore: 2 }
+
   function pushNav(target: NavEntry): void {
     if (navRestoring) return
     const from = currentNav()
     if (sameNav(from, target)) return
-    set({ navBack: [...get().navBack, from].slice(-NAV_MAX) })
+    let navDirection: 'push' | 'pop' = 'push'
+    if (from.kind === 'source' && target.kind === 'source') {
+      const a = ROOT_TAB_ORDER[from.source]
+      const b = ROOT_TAB_ORDER[target.source]
+      if (a !== undefined && b !== undefined && b < a) navDirection = 'pop'
+    }
+    set({ navBack: [...get().navBack, from].slice(-NAV_MAX), navDirection })
   }
 
   // Register the OS media-key / overlay button handlers once at startup.
@@ -1766,6 +1781,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     selectedPlaylistId: null,
     infoService: 'soundcloud',
     navBack: [],
+    navDirection: 'push',
 
     tracks: [],
     folders: [],
@@ -2181,6 +2197,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       // 'light' and 'green' were removed — migrate them to the crimson default.
       return t === 'light' || t === 'green' ? 'crimson' : t
     })(),
+    dynamicAccent: '#7b5cff',
     // nextgen is the flagship skin: default to it unless the user explicitly
     // chose oldgen. Any legacy value (incl. the removed 'postgen') → nextgen.
     skin: (() => {
@@ -2201,6 +2218,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const n = parseInt(localStorage.getItem('lp.fpsLimit') || '', 10)
       return Number.isFinite(n) && n >= 15 && n <= 120 ? n : 60
     })(),
+    disableVisualizers: localStorage.getItem('lp.disableVisualizers') === '1',
     customAccent: localStorage.getItem('lp.customAccent') || '#ff2e54',
     customBg: localStorage.getItem('lp.bg'),
     bgKind: (localStorage.getItem('lp.bgKind') as 'image' | 'video') || 'image',
@@ -2334,7 +2352,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const stack = get().navBack
       const entry = stack[stack.length - 1]
       if (!entry) return
-      set({ navBack: stack.slice(0, -1) })
+      set({ navBack: stack.slice(0, -1), navDirection: 'pop' })
       navRestoring = true
       try {
         if (entry.kind === 'source') get().setSource(entry.source)
@@ -3185,14 +3203,18 @@ export const usePlayer = create<PlayerState>((set, get) => {
         }
       }
 
-      // 2) Generated from taste — real SC likes when signed in, else local likes.
-      let likes = get().likes
+      // 2) Generated from taste — merge local/all-service likes, SC likes, and recents.
+      const baseLikes = [...get().likes, ...get().scLikes]
+      let likes = baseLikes
       if (get().scAuth) {
         try {
           const my = await window.api.scMyLikes()
-          if (my.length) likes = my
+          if (my.length) {
+            const seenIds = new Set(baseLikes.map((x) => x.id))
+            likes = [...baseLikes, ...my.filter((x) => !seenIds.has(x.id))]
+          }
         } catch {
-          /* keep local likes */
+          /* keep merged likes */
         }
       }
       const recents = get().recentlyPlayed
@@ -3202,26 +3224,27 @@ export const usePlayer = create<PlayerState>((set, get) => {
       }
 
       try {
-        // Seed candidates — one per artist so mixes stay distinct (up to 10 mixes).
+        // Seed candidates — one per artist so mixes stay distinct (up to 10 mixes)
+        // across SoundCloud, Yandex Music, YouTube Music, Spotify, and Local.
         type Cand = { bareId: string; track: Track }
         const cands: Cand[] = []
         const artistSeen = new Set<string>()
         const pushCand = (track: Track): void => {
-          if (track.providerId === 'soundcloud' && track.id.startsWith('sc:')) {
-            const key = (track.artist || track.id).toLowerCase()
-            if (artistSeen.has(key)) return
-            artistSeen.add(key)
-            cands.push({ bareId: track.id.slice(3), track })
-          } else if (track.providerId === 'yandex' && track.id.startsWith('ym:')) {
-            const key = (track.artist || track.id).toLowerCase()
-            if (artistSeen.has(key)) return
-            artistSeen.add(key)
-            cands.push({ bareId: track.id.slice(3), track })
-          } else if (track.providerId === 'youtube' && track.id.startsWith('yt:')) {
-            const key = (track.artist || track.id).toLowerCase()
-            if (artistSeen.has(key)) return
-            artistSeen.add(key)
-            cands.push({ bareId: track.id.slice(3), track })
+          const t = track.altSource ?? track
+          const artistKey = (track.artist || t.artist || t.id).toLowerCase()
+          if (artistSeen.has(artistKey)) return
+          if (t.providerId === 'soundcloud' && t.id.startsWith('sc:')) {
+            artistSeen.add(artistKey)
+            cands.push({ bareId: t.id.slice(3), track: t })
+          } else if (t.providerId === 'yandex' && t.id.startsWith('ym:')) {
+            artistSeen.add(artistKey)
+            cands.push({ bareId: t.id.slice(3), track: t })
+          } else if (t.providerId === 'youtube' && t.id.startsWith('yt:')) {
+            artistSeen.add(artistKey)
+            cands.push({ bareId: t.id.slice(3), track: t })
+          } else if (t.providerId === 'spotify' && t.id.startsWith('sp:')) {
+            artistSeen.add(artistKey)
+            cands.push({ bareId: t.id.slice(3), track: t })
           }
         }
 
@@ -3229,7 +3252,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
         for (const t of likes) pushCand(t)
         if (cands.length < 14) for (const t of recents) pushCand(t)
 
-        // Supplement from liked/recent LOCAL artists resolved to SoundCloud/Yandex.
+        // Supplement from liked/recent LOCAL artists resolved across available platforms.
         if (cands.length < 14) {
           const localArtists: string[] = []
           const seenLocal = new Set<string>()
@@ -3244,10 +3267,26 @@ export const usePlayer = create<PlayerState>((set, get) => {
           for (const a of localArtists) {
             if (cands.length >= 16) break
             try {
-              const users = await window.api.scSearchUsers(a)
+              const users = await window.api.scSearchUsers(a).catch(() => [])
               const u = users.find((x) => x.name.toLowerCase() === a.toLowerCase()) || users[0]
               if (u) {
-                const tracks = await window.api.scUserTracks(u.id)
+                const tracks = await window.api.scUserTracks(u.id).catch(() => [])
+                if (tracks[0]) {
+                  pushCand(tracks[0])
+                  continue
+                }
+              }
+              const ymArtists = await window.api.ymSearchArtists(a).catch(() => [])
+              if (ymArtists[0]) {
+                const tracks = await window.api.ymArtistTracks(ymArtists[0].id).catch(() => [])
+                if (tracks[0]) {
+                  pushCand(tracks[0])
+                  continue
+                }
+              }
+              const ytArtists = await window.api.ytmSearchArtists(a).catch(() => [])
+              if (ytArtists[0]) {
+                const tracks = await window.api.ytmArtistTracks(ytArtists[0].id).catch(() => [])
                 if (tracks[0]) {
                   pushCand(tracks[0])
                   continue
@@ -3269,17 +3308,42 @@ export const usePlayer = create<PlayerState>((set, get) => {
         const ordered = cands.map((_, i) => cands[(i + rot) % cands.length])
         const chosen = ordered.slice(0, Math.min(14, cands.length))
 
+        const buildSpotifyMixTracks = async (track: Track, bareId: string): Promise<Track[]> => {
+          let artistId = track.artistId
+          if (!artistId) {
+            const artistObj = await window.api.spTrackArtist(bareId).catch(() => null)
+            artistId = artistObj?.id
+          }
+          if (!artistId && track.artist) {
+            const artists = await window.api.spSearchArtists(track.artist).catch(() => [])
+            artistId = artists[0]?.id
+          }
+          if (!artistId) return []
+          const [topTracks, similar] = await Promise.all([
+            window.api.spArtistTracks(artistId).catch(() => []),
+            window.api.spSimilarArtists(artistId).catch(() => [])
+          ])
+          const simTracks = await Promise.all(
+            similar.slice(0, 3).map((ar) => window.api.spArtistTracks(ar.id).catch(() => []))
+          )
+          return [...topTracks.slice(0, 8), ...simTracks.flatMap((list) => list.slice(0, 5))]
+        }
+
         const mixes: Mix[] = []
         let n = 1
         for (const c of chosen) {
           if (mixes.length >= 10) break
           try {
-            const related =
-              c.track.providerId === 'yandex'
-                ? (await window.api.ymTrackWave(c.bareId)).tracks
-                : c.track.providerId === 'youtube'
-                  ? await window.api.ytmRelated(c.bareId)
-                  : await window.api.scRelated(c.bareId)
+            let related: Track[] = []
+            if (c.track.providerId === 'yandex') {
+              related = (await window.api.ymTrackWave(c.bareId)).tracks
+            } else if (c.track.providerId === 'youtube') {
+              related = await window.api.ytmRelated(c.bareId)
+            } else if (c.track.providerId === 'spotify') {
+              related = await buildSpotifyMixTracks(c.track, c.bareId)
+            } else {
+              related = await window.api.scRelated(c.bareId)
+            }
             const tseen = new Set<string>()
             const tracks: Track[] = []
             for (const t of [c.track, ...related]) {
@@ -3288,7 +3352,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
                 tracks.push(t)
               }
             }
-            if (tracks.length < 5) continue
+            if (tracks.length < 4) continue
             const artist = c.track.artist || 'your likes'
             mixes.push({
               id: `mix-${today}-${n}`,
@@ -3374,6 +3438,15 @@ export const usePlayer = create<PlayerState>((set, get) => {
       set({ fpsLimit: v })
       try {
         localStorage.setItem('lp.fpsLimit', String(v))
+      } catch {
+        /* ignore */
+      }
+    },
+
+    setDisableVisualizers(v) {
+      set({ disableVisualizers: v })
+      try {
+        localStorage.setItem('lp.disableVisualizers', v ? '1' : '0')
       } catch {
         /* ignore */
       }
@@ -4292,7 +4365,16 @@ export const usePlayer = create<PlayerState>((set, get) => {
       }
       set({ radioLoading: true })
       try {
-        const fresh = await gatherCandidates(seeds, cfg, window.api as never, get().ymAuth != null)
+        // When starting/restarting the wave, drop old queue & reset prior seen history
+        // while nudging brand-new tracks (not in the just-played wave/recent list) to open.
+        const prevAvoid = new Set<string>([
+          ...get().queue.map((t) => t.id),
+          ...get().recentlyPlayed.slice(0, 12).map((t) => t.id)
+        ])
+        resetSeen()
+        const fresh = await gatherCandidates(seeds, cfg, window.api as never, get().ymAuth != null, {
+          preferFreshOver: prevAvoid
+        })
         if (!fresh.length) {
           // Usually a scope that nothing can satisfy — e.g. Yandex only, with no
           // Yandex likes (or no account), so there is nothing to expand from.
@@ -4306,18 +4388,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
           })
           return
         }
-        // The first track is one of the seeds: the radio opens on something the user
-        // knows they like, then moves outward.
-        const playable = seeds.filter(
-          (t) => inScope(t, cfg.scope) && (t.providerId !== 'yandex' || get().ymAuth != null)
-        )
-        const opener = playable.length
-          ? playable[Math.floor(Math.random() * playable.length)]
-          : undefined
-        const queue = arrangeRadio(fresh, opener)
+        // Start with a fresh track so restarting the wave immediately surfaces new music.
+        const starter = fresh.find((t) => !prevAvoid.has(t.id)) ?? fresh[0]
+        const queue = arrangeRadio(fresh, starter)
         rememberSeen(queue.map((t) => t.id))
         set({
           queue,
+          currentIndex: -1,
           radioActive: true,
           radioLoading: false,
           waveActive: false,

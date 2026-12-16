@@ -267,6 +267,7 @@ const dict: Record<string, { en: string; ru: string }> = {
   whatListen: { en: 'What do you want to', ru: 'Что хотите' },
   listen: { en: 'listen', ru: 'послушать' },
   jumpBackIn: { en: 'Jump back in', ru: 'Вернуться к' },
+  mostPlayed: { en: 'Most Played', ru: 'Часто слушаемые' },
   yourPlaylists: { en: 'Your playlists', ru: 'Ваши плейлисты' },
   yourMixes: { en: 'Your Mixes', ru: 'Ваши миксы' },
   refreshedDaily: { en: 'refreshed daily · from your likes', ru: 'обновляется ежедневно · по лайкам' },
@@ -278,6 +279,11 @@ const dict: Record<string, { en: string; ru: string }> = {
   signInYtm: { en: 'Sign in with Google', ru: 'Войти через Google' },
   yandexMusic: { en: 'Yandex Music', ru: 'Яндекс Музыка' },
   myWave: { en: 'My Wave', ru: 'Моя волна' },
+  personalWave: { en: 'Your Personal Wave', ru: 'Персональная волна' },
+  waveFlowLead: { en: 'Let the\nmusic', ru: 'Включи\nсвой' },
+  waveFlowAccent: { en: 'flow', ru: 'поток' },
+  poweredByPrefix: { en: 'Powered by', ru: 'Источник:' },
+  allServices: { en: 'All services', ru: 'Все сервисы' },
   myWaveSub: { en: 'Personal radio · Yandex Music', ru: 'Персональная волна · Яндекс Музыка' },
   myWaveHeadline: {
     en: 'An endless wave, tuned to you',
@@ -458,7 +464,13 @@ const dict: Record<string, { en: string; ru: string }> = {
   },
   scaleAuto: { en: 'Auto', ru: 'Авто' },
   theme: { en: 'Theme', ru: 'Тема' },
+  themeDynamic: { en: 'From cover', ru: 'С обложки' },
   customColor: { en: 'Custom', ru: 'Свой цвет' },
+  disableVisualizersTitle: { en: 'Disable audio visualizers', ru: 'Отключить визуализаторы' },
+  disableVisualizersSub: {
+    en: 'Show a standard progress bar instead of waveforms',
+    ru: 'Обычная шкала прогресса вместо волновых визуализаторов'
+  },
   language: { en: 'Language', ru: 'Язык' },
   compactMode: { en: 'Compact mode', ru: 'Компактный режим' },
   compactSub: { en: 'Tighter rows and spacing', ru: 'Плотнее строки и отступы' },

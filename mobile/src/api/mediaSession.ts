@@ -21,7 +21,7 @@ import {
   probeSpotifyCdn
 } from '@renderer/cover'
 import { toFileUri } from './capfs'
-import { offlineArtFileForUri, offlineArtForUri } from './offline'
+import { offlineArtFileForTrack } from './offline'
 
 // ---- native Android plugin bridge types --------------------------------------
 interface MediaImage { src: string; sizes?: string; type?: string }
@@ -133,7 +133,7 @@ function installNativeIOS(): void {
       lastTrackId = track.id
       lastLiked = liked
       const custom = s.customCovers[track.id]
-      const offlineArt = offlineArtFileForUri(track.uri)
+      const offlineArt = offlineArtFileForTrack(track)
       const cachedYandex =
         !custom && !offlineArt && track.providerId === 'spotify' && isSpotifyCdnDegraded()
           ? getCachedTrackCoverFallback(track)
@@ -229,7 +229,7 @@ function installAndroid(ms: NativeMediaSession): void {
       lastTrackId = track.id
       lastLiked = liked
       const custom = s.customCovers[track.id]
-      const local = offlineArtFileForUri(track.uri)
+      const local = offlineArtFileForTrack(track)
       const cachedYandex =
         !custom && !local && track.providerId === 'spotify' && isSpotifyCdnDegraded()
           ? getCachedTrackCoverFallback(track)

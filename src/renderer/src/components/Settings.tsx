@@ -167,6 +167,9 @@ export function Settings(): JSX.Element {
   const setGraphics = usePlayer((s) => s.setGraphics)
   const fpsLimit = usePlayer((s) => s.fpsLimit)
   const setFpsLimit = usePlayer((s) => s.setFpsLimit)
+  const disableVisualizers = usePlayer((s) => s.disableVisualizers)
+  const setDisableVisualizers = usePlayer((s) => s.setDisableVisualizers)
+  const dynamicAccent = usePlayer((s) => s.dynamicAccent)
   const playerBarWidth = usePlayer((s) => s.playerBarWidth)
   const setPlayerBarWidth = usePlayer((s) => s.setPlayerBarWidth)
   const playerBarHeight = usePlayer((s) => s.playerBarHeight)
@@ -445,47 +448,51 @@ export function Settings(): JSX.Element {
           <section className="set-block">
             <div className="set-label">{t('appearance')}</div>
 
-            <div className="set-row">
-              <div>
-                <span className="set-row-title">{t('skin')}</span>
-                <span className="set-row-sub">{t('skinSub')}</span>
-              </div>
-              <div className="mix-toggle">
-                <button
-                  className={skin === 'oldgen' ? 'active' : ''}
-                  onClick={() => setSkin('oldgen')}
-                >
-                  oldgen
-                </button>
-                <button
-                  className={skin === 'nextgen' ? 'active' : ''}
-                  onClick={() => setSkin('nextgen')}
-                >
-                  nextgen
-                </button>
-              </div>
-            </div>
+            {!isPhoneShell && (
+              <>
+                <div className="set-row">
+                  <div>
+                    <span className="set-row-title">{t('skin')}</span>
+                    <span className="set-row-sub">{t('skinSub')}</span>
+                  </div>
+                  <div className="mix-toggle">
+                    <button
+                      className={skin === 'oldgen' ? 'active' : ''}
+                      onClick={() => setSkin('oldgen')}
+                    >
+                      oldgen
+                    </button>
+                    <button
+                      className={skin === 'nextgen' ? 'active' : ''}
+                      onClick={() => setSkin('nextgen')}
+                    >
+                      nextgen
+                    </button>
+                  </div>
+                </div>
 
-            <div className="set-row">
-              <div>
-                <span className="set-row-title">{t('visual')}</span>
-                <span className="set-row-sub">{t('visualSub')}</span>
-              </div>
-              <div className="mix-toggle">
-                <button
-                  className={visual === 'default' ? 'active' : ''}
-                  onClick={() => setVisual('default')}
-                >
-                  {t('visualDefault')}
-                </button>
-                <button
-                  className={visual === 'universal' ? 'active' : ''}
-                  onClick={() => setVisual('universal')}
-                >
-                  {t('visualUniversal')}
-                </button>
-              </div>
-            </div>
+                <div className="set-row">
+                  <div>
+                    <span className="set-row-title">{t('visual')}</span>
+                    <span className="set-row-sub">{t('visualSub')}</span>
+                  </div>
+                  <div className="mix-toggle">
+                    <button
+                      className={visual === 'default' ? 'active' : ''}
+                      onClick={() => setVisual('default')}
+                    >
+                      {t('visualDefault')}
+                    </button>
+                    <button
+                      className={visual === 'universal' ? 'active' : ''}
+                      onClick={() => setVisual('universal')}
+                    >
+                      {t('visualUniversal')}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
 
             <div className="set-row col">
               <div>
@@ -662,6 +669,18 @@ export function Settings(): JSX.Element {
                   </button>
                 ))}
                 <button
+                  className={`theme-chip ${theme === 'dynamic' ? 'active' : ''}`}
+                  onClick={() => setTheme('dynamic')}
+                >
+                  <span
+                    className="theme-dot"
+                    style={{
+                      background: `linear-gradient(135deg, ${dynamicAccent}, #ff48d0)`
+                    }}
+                  />
+                  {t('themeDynamic')}
+                </button>
+                <button
                   className={`theme-chip ${theme === 'custom' ? 'active' : ''}`}
                   onClick={() => {
                     if (theme !== 'custom') setTheme('custom')
@@ -673,6 +692,14 @@ export function Settings(): JSX.Element {
                 </button>
               </div>
               {pickerOpen && <ColorPicker value={customAccent} onChange={setCustomAccent} />}
+            </div>
+
+            <div className="set-row">
+              <div>
+                <span className="set-row-title">{t('disableVisualizersTitle')}</span>
+                <span className="set-row-sub">{t('disableVisualizersSub')}</span>
+              </div>
+              <Toggle checked={disableVisualizers} onChange={setDisableVisualizers} />
             </div>
 
             <div className="set-row">

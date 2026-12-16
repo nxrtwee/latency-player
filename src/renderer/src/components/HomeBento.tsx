@@ -56,6 +56,7 @@ export function HomeBento(): JSX.Element {
   const showHomeMixes = usePlayer((s) => s.showHomeMixes)
   const scAuth = usePlayer((s) => s.scAuth)
   const ymAuth = usePlayer((s) => s.ymAuth)
+  const spAuth = usePlayer((s) => s.spAuth)
   const myWave = usePlayer((s) => s.myWave)
   const playMyWave = usePlayer((s) => s.playMyWave)
   const offlineCount = usePlayer((s) => s.offlineIds.length)
@@ -73,7 +74,15 @@ export function HomeBento(): JSX.Element {
 
   const t = useT()
 
-  const mixesVisible = showHomeMixes && (mixes.length > 0 || scAuth != null || mixesLoading)
+  const mixesVisible =
+    showHomeMixes &&
+    (mixes.length > 0 ||
+      scAuth != null ||
+      ymAuth != null ||
+      spAuth != null ||
+      likes.length > 0 ||
+      recentlyPlayed.length > 0 ||
+      mixesLoading)
 
   const likesCount = useMemo(
     () => new Set([...likes, ...scLikes].map((x) => x.id)).size,

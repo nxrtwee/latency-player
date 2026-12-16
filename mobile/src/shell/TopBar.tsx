@@ -4,7 +4,6 @@ import { Logo } from '@renderer/components/Logo'
 import { BackButton } from '@renderer/components/BackButton'
 import {
   SearchIcon,
-  SettingsIcon,
   ActivityIcon,
   CommentIcon,
   DownloadIcon,
@@ -13,11 +12,7 @@ import {
 
 /**
  * "Library" — the drawer opener. Books on a shelf, deliberately NOT a hamburger:
- * the drawer is no longer the app's navigation (every destination that is a
- * single page now has its own icon in the rail), it is the one place that holds
- * the LISTS — playlists, daily mixes, recent artists, the two source pages.
- * Local like Sidebar's CollapseIcon; Icons.tsx has no such glyph, because the
- * desktop has no drawer.
+ * the drawer holds lists — playlists, daily mixes, recent artists, source pages.
  */
 function LibraryIcon(): JSX.Element {
   return (
@@ -32,87 +27,89 @@ function LibraryIcon(): JSX.Element {
   )
 }
 
+/** Profile glyph — shown when the user has not set a custom/SC avatar. */
+function UserIcon(): JSX.Element {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden>
+      <circle cx="10" cy="6.6" r="3.3" stroke="currentColor" strokeWidth="1.65" />
+      <path
+        d="M3.6 17c0-3.3 2.9-5.2 6.4-5.2s6.4 1.9 6.4 5.2"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
+
 /**
  * Phone-only chrome: the first (non-scrolling) child of `main.content`.
  *
- * Carries the brand (which doubles as the current-page label, so a pushed page —
- * artist, album, playlist… — still says where you are) plus the icon rail.
- *
- * The rail is this shell's answer to the desktop's collapsed sidebar: there, the
- * sidebar folds to a 68px strip of icons. A phone has no room for a strip beside
- * the content, so the same icons move up here, next to search — which leaves the
- * drawer holding only what cannot be one icon (playlists, mixes, recent artists,
- * sources), reachable through the last button instead of a hamburger.
- *
- * `local` is the one sidebar destination with no icon here: the mobile bridge has
- * no filesystem, so `getLibrary` returns an empty library (mobile/src/api/shim.ts)
- * and the page would always be empty. `home` / `explore` / `likes` / `recent` /
- * `profile` are absent for the opposite reason — they are the bottom tabs.
- * Styling lives in portrait.css §3.
+ * Carries the brand mark + current-page title and the top action rail.
+ * Settings moved to the bottom capsule; Profile sits in the top-right slot.
  */
 export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
   const t = useT()
   const source = usePlayer((s) => s.source)
   const setSource = usePlayer((s) => s.setSource)
-  const setSettingsOpen = usePlayer((s) => s.setSettingsOpen)
   const playlists = usePlayer((s) => s.playlists)
   const selectedPlaylistId = usePlayer((s) => s.selectedPlaylistId)
   const artistName = usePlayer((s) => s.selectedArtist?.name)
   const albumTitle = usePlayer((s) => s.selectedAlbum?.title)
   const mixTitle = usePlayer((s) => s.selectedMix?.title)
   const infoService = usePlayer((s) => s.infoService)
-  // My Wave is a Yandex-account feature — the sidebar hides it without a token,
-  // and so does the rail.
   const ymAuth = usePlayer((s) => s.ymAuth)
-  // Back goes in the rail: the left half of this bar is the title, and on a pushed
-  // page (which is the only time the button exists) that title is the longest it
-  // ever gets. The brand mark stands down for it — an eighth 34px button would take
-  // the row past its budget, and with an arrow on screen the logo is the one thing
-  // here that says nothing about where you are.
-  const canGoBack = usePlayer((s) => s.navBack.length > 0)
+  const scAuth = usePlayer((s) => s.scAuth)
+  const profileAvatar = usePlayer((s) => s.profileAvatar)
+  const avPosX = usePlayer((s) => s.avPosX)
+  const avPosY = usePlayer((s) => s.avPosY)
+  const avZoom = usePlayer((s) => s.avZoom)
+  const avatar = profileAvatar || scAuth?.avatar
 
-  // On 'home' the brand IS the title (like the desktop sidebar's brand); every
-  // other page names itself, so tab and drawer navigation stays legible.
   const title =
     source === 'home'
       ? 'Latency'
       : source === 'explore'
         ? t('explore')
-        : source === 'activity'
-          ? t('activity')
-          : source === 'comments'
-            ? t('commentsSidebar')
-            : source === 'likes'
-              ? t('yourLikes')
-              : source === 'recent'
-                ? t('recentlyPlayed')
-                : source === 'local'
-                  ? t('localFiles')
-                  : source === 'offline'
-                    ? t('downloaded')
-                    : source === 'wave'
-                      ? t('myWave')
-                      : source === 'profile'
-                        ? t('profile')
-                        : source === 'artist'
-                          ? artistName || t('artist')
-                          : source === 'album'
-                            ? albumTitle || t('album')
-                            : source === 'mix'
-                              ? mixTitle || t('madeForYou')
-                              : source === 'info'
-                                ? infoService === 'yandex'
-                                  ? t('yandexMusic')
-                                  : 'SoundCloud'
-                                : source === 'playlist'
-                                  ? playlists.find((p) => p.id === selectedPlaylistId)?.name ||
-                                    t('playlists')
-                                  : 'Latency'
+        : source === 'library'
+          ? t('library')
+          : source === 'activity'
+            ? t('activity')
+            : source === 'comments'
+              ? t('commentsSidebar')
+              : source === 'likes'
+                ? t('yourLikes')
+                : source === 'recent'
+                  ? t('recentlyPlayed')
+                  : source === 'local'
+                    ? t('localFiles')
+                    : source === 'offline'
+                      ? t('downloaded')
+                      : source === 'wave'
+                        ? t('myWave')
+                        : source === 'profile'
+                          ? t('profile')
+                          : source === 'artist'
+                            ? artistName || t('artist')
+                            : source === 'album'
+                              ? albumTitle || t('album')
+                              : source === 'mix'
+                                ? mixTitle || t('madeForYou')
+                                : source === 'info'
+                                  ? infoService === 'yandex'
+                                    ? t('yandexMusic')
+                                    : 'SoundCloud'
+                                  : source === 'playlist'
+                                    ? playlists.find((p) => p.id === selectedPlaylistId)?.name ||
+                                      t('playlists')
+                                    : 'Latency'
 
   return (
     <div className="m-topbar">
       <div className="m-tb-brand">
-        {!canGoBack && <Logo size={22} />}
+        <span className="m-tb-logo">
+          <Logo size={22} />
+        </span>
         <span className="m-tb-title">{title}</span>
       </div>
       <div className="m-tb-rail">
@@ -122,21 +119,21 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
           onClick={() => setSource('activity')}
           aria-label={t('activity')}
         >
-          <ActivityIcon size={18} />
+          <ActivityIcon size={17} />
         </button>
         <button
           className={`m-tb-btn ${source === 'comments' ? 'active' : ''}`}
           onClick={() => setSource('comments')}
           aria-label={t('commentsSidebar')}
         >
-          <CommentIcon size={18} />
+          <CommentIcon size={17} />
         </button>
         <button
           className={`m-tb-btn ${source === 'offline' ? 'active' : ''}`}
           onClick={() => setSource('offline')}
           aria-label={t('downloaded')}
         >
-          <DownloadIcon size={18} />
+          <DownloadIcon size={17} />
         </button>
         {ymAuth && (
           <button
@@ -144,7 +141,7 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
             onClick={() => setSource('wave')}
             aria-label={t('myWave')}
           >
-            <YandexMusicIcon size={18} />
+            <YandexMusicIcon size={17} />
           </button>
         )}
         <button
@@ -152,17 +149,30 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
           onClick={() => setSource('explore')}
           aria-label={t('search')}
         >
-          <SearchIcon size={18} />
+          <SearchIcon size={17} />
         </button>
         <button className="m-tb-btn" onClick={onMenu} aria-label={t('playlists')}>
           <LibraryIcon />
         </button>
         <button
-          className="m-tb-btn"
-          onClick={() => setSettingsOpen(true)}
-          aria-label={t('settings')}
+          className={`m-tb-btn m-tb-profile ${source === 'profile' ? 'active' : ''}`}
+          onClick={() => setSource('profile')}
+          aria-label={t('profile')}
         >
-          <SettingsIcon size={18} />
+          {avatar ? (
+            <img
+              src={avatar}
+              alt=""
+              className="m-tb-av"
+              style={{
+                objectPosition: `${avPosX}% ${avPosY}%`,
+                transformOrigin: `${avPosX}% ${avPosY}%`,
+                transform: `scale(${avZoom})`
+              }}
+            />
+          ) : (
+            <UserIcon />
+          )}
         </button>
       </div>
     </div>

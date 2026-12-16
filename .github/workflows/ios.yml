@@ -14,8 +14,8 @@ on:
 
 jobs:
   build-ipa:
-    # macos-15-intel ships Xcode 16.x (required by Capacitor 8) without arm64 queue delays.
-    runs-on: macos-15-intel
+    # macos-26 ships Xcode 26.x (iOS 26 SDK for native Liquid Glass UIGlassEffect).
+    runs-on: macos-26
     timeout-minutes: 40
 
     steps:

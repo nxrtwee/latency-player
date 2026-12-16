@@ -1,35 +1,136 @@
+import { useEffect, useRef } from 'react'
 import { usePlayer } from '@renderer/store'
+import { useT } from '@renderer/i18n'
+import { useCover } from '@renderer/cover'
 import { PlayerBar } from '@renderer/components/PlayerBar'
+import { offlineArtFileForTrack } from '../api/offline'
+import {
+  isNativeIOSMiniPlayerSupported,
+  onNativeMiniPlayerAction,
+  syncNativeMiniPlayer
+} from '../api/nativeMiniPlayer'
 
-// Anything inside the capsule that owns its own tap. Everything else is dead
-// space that opens the fullscreen player — the gesture every phone player has.
-//
-// On a phone that list is the three transport buttons and the like heart.
-// portrait.css §6 makes the rest of the capsule inert on purpose (`.pb-now` gets
-// `pointer-events: none` — the heart opts back in — the visualizer too, and
-// `.pb-right` is gone): a title that opens comments and per-artist links are
-// mis-tap bait right where a thumb reaches for "expand", and both exist full-size
-// one tap deeper. `button` still has to be listed — prev/play/next and the heart
-// are buttons — while `.pb-title` / `.pb-seek` / `.pb-wave` / `.pb-volume` no
-// longer do, since nothing there takes a tap any more.
 const INTERACTIVE = 'button, a, input'
 
+const THEME_HEX: Record<string, string> = {
+  crimson: '#ff2e54',
+  purple: '#8b5cff',
+  blue: '#3aa0ff',
+  pink: '#ff48d0'
+}
+
 /**
- * The desktop PlayerBar, unmodified, docked as the phone capsule (portrait.css
- * §6-7 re-flows it to two rows). The wrapper adds the one behaviour a phone
- * needs and a mouse doesn't: tapping the bar itself expands to the fullscreen
- * player. That gesture is now the ONLY way up from the capsule — the desktop's
- * own expand button is hidden with the rest of `.pb-right`, which is what frees
- * the width for the title.
+ * Phone mini-player capsule docked above the bottom tab capsule.
  *
- * The wrapper is a plain <div> with no transform/filter of its own: `.playerbar`
- * is `position: fixed` under nextgen and must keep resolving against the
- * viewport, not against this element.
+ * - On native iOS: delegates visual rendering to `NativeMiniPlayerCapsule` in
+ *   `AppDelegate.swift` inside the same `UIGlassContainerEffect` as the tab bar
+ *   (iOS 26+ Liquid Glass / iOS <26 translucent blur), while keeping a hidden
+ *   slot so layout geometry and `uiScale` stay in sync.
+ * - On Android & web preview: renders `PlayerBar` directly with DIY Liquid Glass
+ *   capsule styling in `portrait.css`.
  */
-export function PlayerDock(): JSX.Element {
+export function PlayerDock({ chromeHidden = false }: { chromeHidden?: boolean }): JSX.Element {
+  const t = useT()
   const toggleLyrics = usePlayer((s) => s.toggleLyrics)
+  const queue = usePlayer((s) => s.queue)
+  const currentIndex = usePlayer((s) => s.currentIndex)
+  const isPlaying = usePlayer((s) => s.isPlaying)
+  const positionSec = usePlayer((s) => s.positionSec)
+  const durationSec = usePlayer((s) => s.durationSec)
+  const likes = usePlayer((s) => s.likes)
+  const scLikes = usePlayer((s) => s.scLikes)
+  const customCovers = usePlayer((s) => s.customCovers)
+  const theme = usePlayer((s) => s.theme)
+  const customAccent = usePlayer((s) => s.customAccent)
+  const dynamicAccent = usePlayer((s) => s.dynamicAccent)
+  const uiScale = usePlayer((s) => s.uiScale)
+
+  const nativeIOS = isNativeIOSMiniPlayerSupported()
+  const dockRef = useRef<HTMLDivElement>(null)
+
+  const track = currentIndex >= 0 ? queue[currentIndex] : undefined
+  const cover = useCover(track)
+  const liked = track
+    ? likes.some((x) => x.id === track.id) || scLikes.some((x) => x.id === track.id)
+    : false
+  const progress = durationSec > 0 ? Math.min(1, Math.max(0, positionSec / durationSec)) : 0
+  const accentHex =
+    theme === 'dynamic' ? dynamicAccent : theme === 'custom' ? customAccent : THEME_HEX[theme] || '#ff2e54'
+
+  useEffect(() => {
+    if (!nativeIOS) return
+    return onNativeMiniPlayerAction((act) => {
+      const s = usePlayer.getState()
+      if (act === 'expand') {
+        if (s.currentIndex >= 0) s.toggleLyrics()
+      } else if (act === 'togglePlay') {
+        s.togglePlay()
+      } else if (act === 'prev') {
+        s.prev()
+      } else if (act === 'next') {
+        s.next()
+      } else if (act === 'toggleLike') {
+        const cur = s.queue[s.currentIndex]
+        if (cur) void s.toggleLike(cur)
+      }
+    })
+  }, [nativeIOS])
+
+  useEffect(() => {
+    if (!nativeIOS) return
+    const send = (): void => {
+      const scale = Math.min(130, Math.max(80, uiScale || 100)) / 100
+      let frame: { left: number; right: number; bottom: number; height: number } | undefined
+      const barEl = dockRef.current?.querySelector('.playerbar') as HTMLElement | null
+      if (barEl) {
+        const r = barEl.getBoundingClientRect()
+        if (r.width > 0 && r.height > 0) {
+          const vw = window.innerWidth || r.right + r.left
+          const vh = window.innerHeight || r.bottom
+          frame = {
+            left: Math.round(r.left * scale * 10) / 10,
+            right: Math.round(Math.max(8, (vw - r.right) * scale) * 10) / 10,
+            bottom: Math.round(Math.max(12, (vh - r.bottom) * scale) * 10) / 10,
+            height: Math.round(r.height * scale * 10) / 10
+          }
+        }
+      }
+      const nativeArt = track
+        ? customCovers[track.id] || offlineArtFileForTrack(track) || cover || track.artwork || ''
+        : ''
+      syncNativeMiniPlayer({
+        visible: !chromeHidden,
+        hasTrack: Boolean(track),
+        trackId: track?.id ?? '',
+        title: track?.title ?? '',
+        artist: track?.artist ?? '',
+        artwork: nativeArt,
+        liked,
+        playing: isPlaying,
+        progress,
+        accentHex,
+        emptyLabel: t('nothingPlaying'),
+        frame
+      })
+    }
+    const raf = requestAnimationFrame(send)
+    return () => cancelAnimationFrame(raf)
+  }, [
+    nativeIOS,
+    chromeHidden,
+    track,
+    cover,
+    customCovers,
+    liked,
+    isPlaying,
+    progress,
+    accentHex,
+    uiScale,
+    t
+  ])
 
   const onClick = (e: React.MouseEvent): void => {
+    if (nativeIOS) return
     const el = e.target as HTMLElement
     if (el.closest(INTERACTIVE)) return
     if (usePlayer.getState().currentIndex < 0) return
@@ -37,7 +138,7 @@ export function PlayerDock(): JSX.Element {
   }
 
   return (
-    <div className="m-dock" onClick={onClick}>
+    <div ref={dockRef} className={`m-dock ${nativeIOS ? 'm-dock-slot' : ''}`} onClick={onClick}>
       <PlayerBar />
     </div>
   )

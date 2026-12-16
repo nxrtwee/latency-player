@@ -54,6 +54,7 @@ export function RightPanel({
   const playbackSpeed = usePlayer((s) => s.playbackSpeed)
   const setPlaybackSpeed = usePlayer((s) => s.setPlaybackSpeed)
   const stepPlaybackSpeed = usePlayer((s) => s.stepPlaybackSpeed)
+  const disableVisualizers = usePlayer((s) => s.disableVisualizers)
   const cycleRepeat = usePlayer((s) => s.cycleRepeat)
   const toggleShuffle = usePlayer((s) => s.toggleShuffle)
   const likes = usePlayer((s) => s.likes)
@@ -208,15 +209,26 @@ export function RightPanel({
               <ArtistLinks track={track} />
             </div>
 
-            <Waveform
-              className="np-wave"
-              seed={track.id}
-              positionSec={positionSec}
-              durationSec={durationSec}
-              onSeek={seek}
-              bars={64}
-              reactivity={0.42}
-            />
+            {disableVisualizers ? (
+              <Slider
+                className="np-seek-slider"
+                value={positionSec}
+                max={durationSec || 1}
+                step={0.1}
+                onChange={seek}
+                ariaLabel="Seek"
+              />
+            ) : (
+              <Waveform
+                className="np-wave"
+                seed={track.id}
+                positionSec={positionSec}
+                durationSec={durationSec}
+                onSeek={seek}
+                bars={64}
+                reactivity={0.42}
+              />
+            )}
             <div className="np-times">
               <span>{formatTime(positionSec)}</span>
               <span>{formatTime(durationSec)}</span>

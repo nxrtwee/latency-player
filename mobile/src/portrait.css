@@ -47,18 +47,16 @@ html.m {
      gutter. Everything that must line up with the page edge reads this. */
   --m-edge: 13px;
   --m-topbar-h: 52px;
-  --m-tabbar-h: 58px;
+  --m-tabbar-h: 60px;
   /* One row of [art | title | transport] + the 3px progress line: the capsule is
      as tall as its 42px art plus breathing room, the way the old mobile build's
      mini-player was. */
   --m-bar-h: 60px;
   --m-drawer-w: min(300px, 84vw);
-  /* Total chrome the page scroller has to clear at the bottom: the tab bar, the
-     6px the capsule floats above it (§6), the capsule itself, and air. The air
-     used to be 10px, which left 4px between the last row and the capsule — close
-     enough that the capsule's shadow landed on the text. */
+  /* Total chrome the page scroller has to clear at the bottom: the capsule tab
+     bar (6px off safe-pad), 8px gap, the mini-player capsule, and air. */
   --m-bottom-chrome: calc(
-    var(--m-tabbar-h) + var(--m-safe-pad) + 6px + var(--m-bar-h) + 18px
+    var(--m-tabbar-h) + var(--m-safe-pad) + 14px + var(--m-bar-h) + 20px
   );
 
   /* Track-row geometry (§10). Two sizes, and `data-compact` picks between them —
@@ -193,6 +191,8 @@ html.m .content {
   border-top: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  background: transparent;
 }
 html.m .content::before {
   border-radius: 0;
@@ -232,81 +232,196 @@ html.m .tracklist.home {
   padding: 12px var(--m-edge) 8px;
 }
 
-/* Entrance animation: the desktop `ngViewIn` blurs a 10px filter over the whole
-   page on every navigation. On phone GPUs that is a visible hitch on the first
-   frame, so the phone keeps the fade + rise and drops the blur. */
-html.m .cscroll {
-  animation: mViewIn 0.32s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+/* Overlay slide-over navigation: new view always slides in from the right over
+   the previous view while the previous view stays put and gets dimmed/covered. */
+html.m .m-page-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
 }
-@keyframes mViewIn {
+html.m .m-page-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: transparent;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  contain: layout style;
+}
+html.m .m-page-layer > .cscroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  animation: none;
+}
+html.m .m-page-layer .mix-card,
+html.m .m-page-layer .home-card,
+html.m .m-page-layer .pg-tile {
+  animation: none;
+}
+html.m .m-page-push-out,
+html.m .m-page-pop-in {
+  z-index: 1;
+  background: var(--bg, #07070c);
+  will-change: transform;
+}
+html.m .m-page-push-out {
+  pointer-events: none;
+  animation: mPushOut 0.38s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+html.m .m-page-pop-in {
+  animation: mPopIn 0.38s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+html.m .m-page-push-in,
+html.m .m-page-pop-out {
+  z-index: 2;
+  background: var(--bg, #07070c);
+  box-shadow: -14px 0 36px rgba(0, 0, 0, 0.56);
+  will-change: transform;
+}
+html.m .m-page-push-in {
+  animation: mPushIn 0.38s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+html.m .m-page-pop-out {
+  pointer-events: none;
+  animation: mPopOut 0.38s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+html.m[data-theme='dynamic'] :is(.m-page-push-in, .m-page-push-out, .m-page-pop-in, .m-page-pop-out) {
+  background: color-mix(in srgb, var(--dyn-c3, #141026) 24%, #06060b);
+}
+html.m .m-page-dim {
+  position: absolute;
+  inset: 0;
+  background: #040309;
+  pointer-events: none;
+}
+html.m .m-page-dim-in {
+  animation: mDimIn 0.38s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+html.m .m-page-dim-out {
+  animation: mDimOut 0.38s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+@keyframes mDimIn {
   from {
     opacity: 0;
-    transform: translateY(10px);
   }
   to {
-    opacity: 1;
-    transform: none;
+    opacity: 0.36;
+  }
+}
+@keyframes mDimOut {
+  from {
+    opacity: 0.36;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@keyframes mPushIn {
+  from {
+    transform: translate3d(100%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes mPushOut {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-28%, 0, 0);
+  }
+}
+@keyframes mPopIn {
+  from {
+    transform: translate3d(-28%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes mPopOut {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(100%, 0, 0);
   }
 }
 
 /* ---------- 3. Top bar (phone-only chrome) ---------- */
 
-/* Sits inside `main.content` as its first flex child, so it never scrolls and
-   never gets a backdrop-filter on a scroll ancestor (see the scroll-freeze note
-   in styles.css). Carries: brand/page title, then the icon rail (the desktop's
-   collapsed sidebar, moved up here — activity / comments / downloads / My Wave /
-   search / library-drawer / settings). */
 html.m .m-topbar {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 6px;
   height: calc(var(--m-topbar-h) + var(--m-safe-top));
-  padding: var(--m-safe-top) 6px 0;
-  border-bottom: 1px solid var(--border-2);
+  padding: var(--m-safe-top) 8px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
   position: relative;
   z-index: 2;
 }
 
-/* Seven 38px buttons would eat the whole row; 34 + a 1px rail gap keeps the
-   effective target ~36px (they are separated by their own padding, not by dead
-   space) and still leaves the title ~110px. */
 html.m .m-tb-rail {
   display: flex;
   align-items: center;
-  gap: 1px;
+  gap: 2px;
   flex: 0 0 auto;
 }
 
 html.m .m-tb-btn {
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   flex: 0 0 auto;
   display: grid;
   place-items: center;
   border: 0;
-  border-radius: 11px;
+  border-radius: 999px;
   background: transparent;
   color: var(--muted);
   cursor: pointer;
-  transition: background 0.16s, color 0.16s, transform 0.16s;
+  transition: color 0.16s, transform 0.16s, opacity 0.16s;
 }
 html.m .m-tb-btn:active {
-  background: var(--surface-2, rgba(255, 255, 255, 0.08));
+  background: transparent;
   color: var(--text);
-  transform: scale(0.93);
+  transform: scale(0.9);
 }
 html.m .m-tb-btn.active {
   color: var(--accent);
+  background: transparent;
+  border: 0;
+}
+html.m .m-tb-profile {
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+}
+html.m .m-tb-av {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
 }
 
 html.m .m-tb-brand {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
   flex: 1 1 auto;
   padding-left: 4px;
+}
+html.m .m-tb-logo {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 html.m .m-tb-title {
   font-size: 15px;
@@ -484,49 +599,159 @@ html.m .m-drawer .add-folder:disabled {
   opacity: 0.5;
 }
 
-/* ---------- 5. Bottom tab bar (phone-only chrome) ---------- */
+/* ---------- 5. Bottom capsule tab bar (DIY Liquid Glass on Android/Web, slot for iOS) ---------- */
 
-html.m .m-tabbar {
+html.m .m-tabbar.m-tabbar-capsule {
   position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  left: var(--m-edge);
+  right: var(--m-edge);
+  bottom: calc(var(--m-safe-pad) + 6px);
   z-index: 31;
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   align-items: stretch;
-  height: calc(var(--m-tabbar-h) + var(--m-safe-pad));
-  padding-bottom: var(--m-safe-pad);
-  background: rgba(10, 8, 18, 0.82);
-  -webkit-backdrop-filter: var(--ng-glass, blur(28px) saturate(1.35));
-  backdrop-filter: var(--ng-glass, blur(28px) saturate(1.35));
-  border-top: 1px solid var(--border-2);
+  height: var(--m-tabbar-h);
+  padding: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    180deg,
+    rgba(32, 28, 48, 0.56) 0%,
+    rgba(14, 12, 24, 0.72) 100%
+  );
+  -webkit-backdrop-filter: blur(30px) saturate(1.65);
+  backdrop-filter: blur(30px) saturate(1.65);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow:
+    0 18px 42px -12px rgba(0, 0, 0, 0.78),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05);
+  overflow: hidden;
+  isolation: isolate;
+}
+
+html.m .m-tabbar.m-tabbar-capsule.m-tabbar-slot {
+  visibility: hidden;
+  pointer-events: none;
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 0;
+  box-shadow: none;
+}
+
+html.m .m-glass-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+html.m .m-tabbar-refract {
+  position: absolute;
+  inset: -4px;
+  border-radius: 999px;
+  background: radial-gradient(
+    110% 80% at 50% 0%,
+    rgba(255, 255, 255, 0.13) 0%,
+    rgba(255, 255, 255, 0.02) 48%,
+    transparent 75%
+  );
+  pointer-events: none;
+  z-index: 0;
+}
+
+html.m .m-tab-pill {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc((100% - 8px) / 4);
+  padding: 1px;
+  pointer-events: none;
+  z-index: 1;
+  transition: transform 0.42s cubic-bezier(0.32, 1.32, 0.56, 1);
+  will-change: transform;
+}
+
+html.m .m-tabbar-capsule.dragging .m-tab-pill {
+  transition: none;
+}
+
+html.m .m-tab-pill-glass {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background:
+    radial-gradient(
+      90% 100% at 50% 0%,
+      rgba(255, 255, 255, 0.34) 0%,
+      rgba(255, 255, 255, 0.06) 55%,
+      transparent 100%
+    ),
+    linear-gradient(
+      145deg,
+      color-mix(in srgb, var(--accent) 34%, rgba(255, 255, 255, 0.14)),
+      color-mix(in srgb, var(--accent) 18%, rgba(20, 18, 34, 0.42))
+    );
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow:
+    0 6px 20px -6px color-mix(in srgb, var(--accent) 55%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.25);
+  transform-origin: center center;
+}
+
+html.m .m-tab-pill.morphing .m-tab-pill-glass {
+  animation: mLiquidDroplet 0.42s cubic-bezier(0.25, 1, 0.5, 1);
+}
+
+@keyframes mLiquidDroplet {
+  0% {
+    transform: scale(1, 1);
+    filter: brightness(1);
+  }
+  42% {
+    transform: scale(1.16, 0.94);
+    filter: brightness(1.22);
+  }
+  75% {
+    transform: scale(0.97, 1.03);
+    filter: brightness(1.06);
+  }
+  100% {
+    transform: scale(1, 1);
+    filter: brightness(1);
+  }
 }
 
 html.m .m-tab {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 2px;
   border: 0;
+  border-radius: 999px;
   background: transparent;
-  color: var(--muted-2, var(--muted));
+  color: rgba(255, 255, 255, 0.68);
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.1px;
   cursor: pointer;
-  transition: color 0.16s;
+  transition: color 0.18s, transform 0.16s;
 }
 html.m .m-tab svg {
-  width: 21px;
-  height: 21px;
+  width: 20px;
+  height: 20px;
 }
 html.m .m-tab.active {
   color: var(--accent);
 }
 html.m .m-tab:active {
-  transform: scale(0.94);
+  transform: scale(0.93);
 }
 
 /* ---------- 6. Player bar → docked phone capsule ---------- */
@@ -549,7 +774,7 @@ html.m .playerbar {
      one vertical line the whole app is aligned to. */
   left: var(--m-edge);
   right: var(--m-edge);
-  bottom: calc(var(--m-tabbar-h) + var(--m-safe-pad) + 6px);
+  bottom: calc(var(--m-tabbar-h) + var(--m-safe-pad) + 14px);
   width: auto !important;
   max-width: none !important;
   margin: 0;
@@ -560,11 +785,26 @@ html.m .playerbar {
   align-items: center;
   gap: 0 6px;
   padding: 0 8px;
-  border-radius: 20px;
-  /* Clips the progress line to the rounded corners. Safe on a fixed element: it
-     clips descendants, not the capsule's own glow (an outer box-shadow is never
-     clipped by the element's own overflow). */
+  border-radius: 999px;
+  background: linear-gradient(
+    180deg,
+    rgba(32, 28, 48, 0.56) 0%,
+    rgba(14, 12, 24, 0.72) 100%
+  );
+  -webkit-backdrop-filter: blur(30px) saturate(1.65);
+  backdrop-filter: blur(30px) saturate(1.65);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow:
+    0 18px 42px -12px rgba(0, 0, 0, 0.78),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05);
+  /* Clips the progress line to the rounded corners. */
   overflow: hidden;
+}
+
+html.m .m-dock-slot .playerbar {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /* oldgen has no capsule of its own: the base `.playerbar` paints
@@ -1543,10 +1783,13 @@ html.m .fsplayer-controls > .pb-time {
   font-size: 11px;
   min-width: 32px;
 }
-html.m .fsplayer-wave {
+html.m .fsplayer-wave,
+html.m .fsplayer-seek-slider {
   grid-area: 1 / 2;
   width: 100%;
   flex: 0 0 auto;
+}
+html.m .fsplayer-wave {
   height: 34px;
 }
 /* The waveform is a fixed ~120 bars of `flex: 1; min-width: 2px` with a 2px gap —
@@ -1982,6 +2225,13 @@ html.m .modal-body::after {
 html.m .set-row {
   gap: 10px;
   flex-wrap: wrap;
+}
+html.m .set-row:not(.col) > div:first-child {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+html.m .set-row:has(> .toggle) {
+  flex-wrap: nowrap;
 }
 
 /* Paste-a-token sign-in (shell/TokenSheet.tsx). It reuses `.set-input`, which is
@@ -2657,6 +2907,611 @@ html.m .sp-conv-skipped-row {
 html.m .sp-conv-actions button,
 html.m .sp-conv-skipped-row button {
   min-height: 34px;
+}
+
+/* ---------- 21. Mobile Home Page (dedicated mobile theme) ---------- */
+
+html.m .tracklist.home.mh-home {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 12px var(--m-edge) 12px;
+}
+
+html.m .mh-ambient {
+  position: absolute;
+  top: -54px;
+  left: -18%;
+  right: -18%;
+  height: 320px;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(
+      62% 58% at 72% 16%,
+      color-mix(in srgb, var(--accent) 32%, transparent) 0%,
+      transparent 72%
+    ),
+    radial-gradient(
+      48% 46% at 24% 8%,
+      color-mix(in srgb, var(--accent-2) 16%, transparent) 0%,
+      transparent 70%
+    );
+}
+
+html.m .mh-home > *:not(.mh-ambient) {
+  position: relative;
+  z-index: 1;
+}
+
+/* 1. Personal Wave Hero Card */
+html.m .mh-wave-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 218px;
+  padding: 16px 16px 18px;
+  border-radius: 26px;
+  overflow: hidden;
+  cursor: pointer;
+  background:
+    linear-gradient(
+      145deg,
+      rgba(26, 22, 38, 0.72) 0%,
+      rgba(14, 12, 22, 0.86) 68%,
+      rgba(10, 9, 18, 0.90) 100%
+    );
+  border: 1px solid rgba(255, 255, 255, 0.035);
+  box-shadow:
+    0 20px 44px -22px rgba(0, 0, 0, 0.85),
+    0 0 36px -18px color-mix(in srgb, var(--accent) 40%, transparent);
+  transition: transform 0.18s ease, border-color 0.2s ease;
+}
+
+html.m .mh-wave-card:active {
+  transform: scale(0.99);
+}
+
+html.m .mh-wave-card.playing {
+  border-color: color-mix(in srgb, var(--accent) 24%, rgba(255, 255, 255, 0.04));
+}
+
+html.m .mh-wave-fx {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* Volumetric diagonal silk ribbons */
+html.m .mh-ribbon {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  will-change: transform;
+}
+
+html.m .mh-ribbon-a {
+  width: 130%;
+  height: 120%;
+  top: -42%;
+  right: -28%;
+  background: radial-gradient(
+    ellipse at 60% 45%,
+    color-mix(in srgb, var(--accent) 48%, transparent) 0%,
+    color-mix(in srgb, var(--accent-2) 22%, transparent) 44%,
+    transparent 72%
+  );
+  transform: rotate(-18deg);
+  animation: mhRibbonDriftA 11s ease-in-out infinite alternate;
+}
+
+html.m .mh-ribbon-b {
+  width: 96%;
+  height: 92%;
+  bottom: -36%;
+  left: -18%;
+  background: radial-gradient(
+    ellipse at 45% 50%,
+    color-mix(in srgb, var(--accent-2) 24%, transparent) 0%,
+    color-mix(in srgb, var(--accent) 14%, transparent) 46%,
+    transparent 74%
+  );
+  transform: rotate(14deg);
+  animation: mhRibbonDriftB 14s ease-in-out infinite alternate;
+}
+
+@keyframes mhRibbonDriftA {
+  from {
+    transform: rotate(-18deg) translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    transform: rotate(-12deg) translate3d(-14px, 12px, 0) scale(1.06);
+  }
+}
+
+@keyframes mhRibbonDriftB {
+  from {
+    transform: rotate(14deg) translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    transform: rotate(20deg) translate3d(14px, -10px, 0) scale(1.07);
+  }
+}
+
+html.m .mh-wave-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+html.m .mh-wave-main,
+html.m .mh-wave-area,
+html.m .mh-wave-ghost {
+  transform-origin: center center;
+  animation: mhWaveFloat 6.5s ease-in-out infinite alternate;
+}
+
+html.m .mh-wave-ghost {
+  animation-duration: 8.5s;
+  animation-direction: alternate-reverse;
+}
+
+html.m .mh-wave-card.playing .mh-wave-main {
+  animation-duration: 3.4s;
+}
+
+@keyframes mhWaveFloat {
+  0% {
+    transform: translate3d(0, 0, 0) scaleY(1);
+  }
+  50% {
+    transform: translate3d(-4px, -5px, 0) scaleY(1.04);
+  }
+  100% {
+    transform: translate3d(3px, 4px, 0) scaleY(0.97);
+  }
+}
+
+html.m .mh-wave-top,
+html.m .mh-wave-headline,
+html.m .mh-wave-bottom {
+  position: relative;
+  z-index: 2;
+}
+
+html.m .mh-wave-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+html.m .mh-wave-id {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+html.m .mh-wave-mark {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  flex: 0 0 auto;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, rgba(255, 255, 255, 0.03));
+  border: 1px solid color-mix(in srgb, var(--accent) 14%, rgba(255, 255, 255, 0.03));
+}
+
+html.m .mh-wave-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+html.m .mh-wave-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.1px;
+}
+
+html.m .mh-wave-powered {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html.m .mh-wave-powered svg {
+  flex: 0 0 auto;
+  opacity: 0.9;
+}
+
+html.m .mh-wave-more {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.07);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: var(--text);
+  cursor: pointer;
+}
+html.m .mh-wave-more:active {
+  transform: scale(0.92);
+  background: rgba(255, 255, 255, 0.16);
+}
+
+html.m .mh-wave-headline {
+  margin: 18px 0 16px;
+  font-size: 30px;
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.9px;
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  max-width: 240px;
+  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
+}
+
+html.m .mh-wave-accent {
+  color: var(--accent);
+}
+
+html.m .mh-wave-bottom {
+  display: flex;
+  align-items: center;
+}
+
+html.m .mh-wave-play {
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.12);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 10px 26px -8px rgba(0, 0, 0, 0.65);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform 0.16s ease, background 0.2s ease, box-shadow 0.2s ease;
+}
+html.m .mh-wave-play:active {
+  transform: scale(0.92);
+}
+html.m .mh-wave-play.active {
+  background: color-mix(in srgb, var(--accent) 55%, rgba(255, 255, 255, 0.14));
+  border-color: color-mix(in srgb, var(--accent) 26%, rgba(255, 255, 255, 0.08));
+  box-shadow: 0 0 26px -4px var(--accent);
+}
+html.m .mh-wave-play:disabled {
+  opacity: 0.6;
+}
+
+/* 2. Full-width Your Likes Pill */
+html.m .mh-likes-pill {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 54px;
+  padding: 0 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.035);
+  background: rgba(20, 18, 30, 0.72);
+  color: var(--text);
+  overflow: hidden;
+  cursor: pointer;
+  box-shadow: 0 12px 30px -18px rgba(0, 0, 0, 0.8);
+  transition: transform 0.16s ease;
+}
+html.m .mh-likes-pill:active {
+  transform: scale(0.985);
+}
+
+html.m .mh-likes-glow {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    75% 160% at 14% 50%,
+    color-mix(in srgb, var(--accent) 52%, transparent) 0%,
+    color-mix(in srgb, var(--accent) 16%, transparent) 44%,
+    transparent 76%
+  );
+  pointer-events: none;
+}
+
+html.m .mh-likes-center {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.1px;
+}
+
+html.m .mh-likes-arrow {
+  position: absolute;
+  right: 18px;
+  z-index: 1;
+  color: var(--muted);
+  display: inline-flex;
+}
+
+/* 3. Sections (Your Mixes + Recently Played) */
+html.m .mh-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+html.m .mh-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+html.m .mh-sec-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.45px;
+  color: var(--text);
+}
+
+html.m .mh-sec-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+html.m .mh-sec-icon {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.035);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--muted);
+  cursor: pointer;
+}
+html.m .mh-mix-toggle {
+  padding: 2px;
+  border-color: rgba(255, 255, 255, 0.04);
+}
+html.m .mh-mix-toggle button {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+html.m .mh-sec-icon.spinning svg {
+  animation: spin 0.8s linear infinite;
+}
+
+html.m .mh-sec-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 4px 2px;
+  cursor: pointer;
+}
+html.m .mh-sec-all:active {
+  color: var(--text);
+}
+
+/* 2x2 Mixes Grid */
+html.m .mh-mixes-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+html.m .mh-mix-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 8px;
+  min-width: 0;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.035);
+  background: linear-gradient(
+    145deg,
+    rgba(26, 23, 39, 0.66),
+    rgba(15, 13, 25, 0.78)
+  );
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+  transition: transform 0.16s ease;
+}
+html.m .mh-mix-card:active {
+  transform: scale(0.975);
+}
+html.m .mh-mix-card.skeleton {
+  height: 62px;
+}
+
+html.m .mh-mix-cover {
+  width: 46px;
+  height: 46px;
+  border-radius: 11px;
+  overflow: hidden;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--muted);
+  font-size: 18px;
+}
+html.m .mh-mix-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+html.m .mh-mix-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+  gap: 2px;
+}
+
+html.m .mh-mix-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html.m .mh-mix-sub {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html.m .mh-mix-more {
+  flex: 0 0 auto;
+  color: var(--muted);
+  opacity: 0.72;
+  display: inline-flex;
+}
+
+html.m .mh-mix-empty-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 48px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.035);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* Recently Played Square Strip (with title + artist) */
+html.m .mh-recent-strip {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  scroll-snap-type: x proximity;
+  padding-bottom: 4px;
+}
+html.m .mh-recent-strip::-webkit-scrollbar {
+  display: none;
+}
+
+html.m .mh-recent-card {
+  width: 96px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 4px;
+  scroll-snap-align: start;
+  cursor: pointer;
+  transition: transform 0.16s ease;
+}
+html.m .mh-recent-card:active {
+  transform: scale(0.95);
+}
+html.m .mh-recent-art {
+  width: 96px;
+  height: 96px;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.035);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--muted);
+  font-size: 26px;
+  display: grid;
+  place-items: center;
+}
+html.m .mh-recent-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+html.m .mh-recent-title {
+  width: 100%;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.25;
+}
+html.m .mh-recent-artist {
+  width: 100%;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.2;
+}
+
+/* Respect performance graphics levels on mobile Home */
+html.m:is([data-graphics='optimized'], [data-graphics='performance']) .mh-ribbon-a,
+html.m:is([data-graphics='optimized'], [data-graphics='performance']) .mh-ribbon-b,
+html.m:is([data-graphics='optimized'], [data-graphics='performance']) .mh-wave-main,
+html.m:is([data-graphics='optimized'], [data-graphics='performance']) .mh-wave-ghost,
+html.m:is([data-graphics='optimized'], [data-graphics='performance']) .mh-wave-area {
+  animation: none;
+}
+html.m[data-graphics='performance'] .mh-wave-more,
+html.m[data-graphics='performance'] .mh-wave-play,
+html.m[data-graphics='performance'] .playerbar,
+html.m[data-graphics='performance'] .m-tabbar.m-tabbar-capsule {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 

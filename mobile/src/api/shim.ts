@@ -252,14 +252,14 @@ const api = {
   ): Promise<{ timeSec: number; body: string; user: string; avatar?: string }[]> =>
     sc.getComments(trackId),
   scResolveStream: async (transcodingUrl: string): Promise<string> => {
+    // Prefer a downloaded copy (offline) BEFORE the online resolve cache.
+    const local = await offlineSrcForUri(transcodingUrl)
+    if (local) return local
     // A pre-resolved (prefetched) URL is returned synchronously — this is what
     // makes a lock-screen skip work: no background network from the throttled
     // WKWebView. See resolveCache.ts.
     const cached = getFreshResolve(transcodingUrl)
     if (cached) return cached
-    // Prefer a downloaded copy (offline) over the network stream.
-    const local = await offlineSrcForUri(transcodingUrl)
-    if (local) return local
     const url = await sc.resolveStream(transcodingUrl)
     putResolve(transcodingUrl, url)
     return url
@@ -384,11 +384,11 @@ const api = {
   resolveCoverFallback: (req: CoverFallbackRequest): Promise<string | null> =>
     cross.resolveCoverFallbackUrl(req),
   ymResolveStream: async (trackId: string): Promise<string> => {
-    const cached = getFreshResolve(trackId)
-    if (cached) return cached
-    // Prefer a downloaded copy (offline) over the network stream.
+    // Prefer a downloaded copy (offline) BEFORE the online resolve cache.
     const local = await offlineSrcForUri(trackId)
     if (local) return local
+    const cached = getFreshResolve(trackId)
+    if (cached) return cached
     const url = await ym.resolveStream(trackId)
     putResolve(trackId, url)
     return url

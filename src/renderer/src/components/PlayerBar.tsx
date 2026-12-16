@@ -53,6 +53,7 @@ export function PlayerBar(): JSX.Element {
   const skin = usePlayer((s) => s.skin)
   const playerBarWidth = usePlayer((s) => s.playerBarWidth)
   const playerBarHeight = usePlayer((s) => s.playerBarHeight)
+  const disableVisualizers = usePlayer((s) => s.disableVisualizers)
 
   const t = useT()
   const track = currentIndex >= 0 ? queue[currentIndex] : undefined
@@ -81,7 +82,9 @@ export function PlayerBar(): JSX.Element {
   // height instead — portrait.css gives it its own height and makes it
   // decorative (pointer-events: none), so a stray tap expands the player rather
   // than seeking.
-  const compactSeek = skin === 'nextgen' && playerBarHeight <= 72 && !COARSE_POINTER
+  const compactSeek =
+    !COARSE_POINTER &&
+    (disableVisualizers || (skin === 'nextgen' && playerBarHeight <= 72))
   // Touch gets neither: the bar is a phone capsule ~350px wide, and there the two
   // timestamps and the visualizer only ever fit by taking the width the track
   // title needed. Both exist full-size one tap deeper (the fullscreen player), so

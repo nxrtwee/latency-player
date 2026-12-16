@@ -175,6 +175,20 @@ export function isNativeAudioAvailable(): boolean {
   return hasWKBridge()
 }
 
+export function hasNativeIOSBridge(): boolean {
+  return hasWKBridge()
+}
+
+export function postNativeMessage(msg: Record<string, unknown>): void {
+  if (!hasWKBridge()) return
+  const bridge = (
+    window as unknown as {
+      webkit: { messageHandlers: { latencyAudio: { postMessage: (m: unknown) => void } } }
+    }
+  ).webkit.messageHandlers.latencyAudio
+  bridge.postMessage(msg)
+}
+
 export function hasNativeAuth(): boolean {
   if (typeof (window as unknown as { LatencyAuthBridge?: unknown }).LatencyAuthBridge !== 'undefined') {
     return true

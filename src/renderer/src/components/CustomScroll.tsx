@@ -6,7 +6,13 @@ import { grabScroll } from '../grabScroll'
  * this reserves no space (no seam) and never flashes on mount. The thumb shows
  * while hovering the area or scrolling, and is draggable.
  */
-export function CustomScroll({ children }: { children: ReactNode }): JSX.Element {
+export function CustomScroll({
+  children,
+  className
+}: {
+  children: ReactNode
+  className?: string
+}): JSX.Element {
   const rootRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -85,7 +91,7 @@ export function CustomScroll({ children }: { children: ReactNode }): JSX.Element
 
   return (
     <div
-      className={`cscroll ${reveal ? 'reveal' : ''}`}
+      className={`cscroll ${reveal ? 'reveal' : ''}${className ? ` ${className}` : ''}`}
       ref={rootRef}
       onMouseMove={onMouseMove}
       onMouseLeave={() => setNearEdge(false)}

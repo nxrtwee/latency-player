@@ -35,6 +35,7 @@ import { CommentsPage } from './components/CommentsPage'
 import { BackButton } from './components/BackButton'
 import { RadioSetup } from './components/RadioSetup'
 import { Splash } from './components/Splash'
+import { DynamicCoverGlow, useDynamicThemeSync } from './components/DynamicCoverGlow'
 
 // True when the given element (or the currently focused element) is a text-entry
 // context. Used to make hotkeys stand down while the user is typing anywhere.
@@ -145,6 +146,8 @@ export function App(): JSX.Element {
     }
   }, [])
 
+  useDynamicThemeSync()
+
   useEffect(() => {
     const root = document.documentElement
     root.setAttribute('data-theme', theme)
@@ -157,10 +160,9 @@ export function App(): JSX.Element {
     root.setAttribute('data-hwaccel', hwAccel ? '1' : '0')
     root.setAttribute('data-compact', compact ? '1' : '0')
     root.setAttribute('data-lyrics', lyricsSize)
-    // For the custom theme the accent comes from the user's color; --accent-2 and
-    // --accent-soft are derived in CSS via color-mix. Other themes use their own.
+    // For the custom/dynamic themes --accent is driven dynamically.
     if (theme === 'custom') root.style.setProperty('--accent', customAccent)
-    else root.style.removeProperty('--accent')
+    else if (theme !== 'dynamic') root.style.removeProperty('--accent')
   }, [theme, skin, visual, graphics, hwAccel, customAccent, compact, lyricsSize])
 
   const viewKey =
@@ -460,6 +462,7 @@ export function App(): JSX.Element {
 
   return (
     <div className={`app ${showInterfaceBg ? 'has-bg' : ''}`}>
+      <DynamicCoverGlow />
       {bgLayer}
       <TitleBar />
       <div className="app-body">
