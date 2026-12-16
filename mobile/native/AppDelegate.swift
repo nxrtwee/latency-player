@@ -986,10 +986,17 @@ final class NativePlayer: NSObject {
                 unprepare: tapUnprepare,
                 process: tapProcess
             )
+            #if compiler(>=6.2)
+            var tap: MTAudioProcessingTap?
+            let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks,
+                                                    kMTAudioProcessingTapCreationFlag_PostEffects, &tap)
+            guard status == noErr, let tapObj = tap else { return }
+            #else
             var tap: Unmanaged<MTAudioProcessingTap>?
             let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks,
                                                     kMTAudioProcessingTapCreationFlag_PostEffects, &tap)
             guard status == noErr, let tapObj = tap?.takeRetainedValue() else { return }
+            #endif
             let params = AVMutableAudioMixInputParameters(track: track)
             params.audioTapProcessor = tapObj
             let mix = AVMutableAudioMix()
@@ -2630,7 +2637,7 @@ final class NativeMiniPlayerCapsule: UIView, UIGestureRecognizerDelegate {
             } else {
                 UIColor.white.setStroke()
                 p.lineWidth = 1.65
-                p.lineJoin = .round
+                p.lineJoinStyle = .round
                 p.stroke()
             }
             _ = ctx
@@ -3032,7 +3039,7 @@ final class NativeCapsuleTabBar: UIView {
         case .began:
             isPanning = true
             panStartIndex = activeTabId.flatMap { tabIds.firstIndex(of: $0) } ?? 0
-            UIView.animate(withDuration: 0.15, options: [.allowUserInteraction]) {
+            UIView.animate(withDuration: 0.15, delay: 0, options: [.allowUserInteraction]) {
                 self.activePillView.transform = CGAffineTransform(scaleX: 1.10, y: 1.08)
             }
         case .changed:
@@ -3118,7 +3125,7 @@ final class NativeCapsuleTabBar: UIView {
                 p.addQuadCurve(to: CGPoint(x: 3.5, y: 19.5), controlPoint: CGPoint(x: 3.5, y: 21))
                 p.close()
                 p.lineWidth = 1.85
-                p.lineJoin = .round
+                p.lineJoinStyle = .round
                 p.stroke()
             case "library":
                 // Matches SidebarLibraryIcon (24x24 scaled to 22x22)
@@ -3137,7 +3144,7 @@ final class NativeCapsuleTabBar: UIView {
                 p.addLine(to: CGPoint(x: 16.9, y: 19.9))
                 p.close()
                 p.lineWidth = 1.75
-                p.lineJoin = .round
+                p.lineJoinStyle = .round
                 p.stroke()
             case "explore":
                 // Matches CompassIcon (24x24 scaled to 22x22)
@@ -3153,7 +3160,7 @@ final class NativeCapsuleTabBar: UIView {
                 needle.addLine(to: CGPoint(x: 10.6, y: 10.6))
                 needle.close()
                 needle.lineWidth = 1.65
-                needle.lineJoin = .round
+                needle.lineJoinStyle = .round
                 needle.stroke()
             default:
                 // Settings gear matching SettingsIcon
@@ -3173,7 +3180,7 @@ final class NativeCapsuleTabBar: UIView {
                 }
                 gear.close()
                 gear.lineWidth = 1.6
-                gear.lineJoin = .round
+                gear.lineJoinStyle = .round
                 gear.stroke()
             }
         }
