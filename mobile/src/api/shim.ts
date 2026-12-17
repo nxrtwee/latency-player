@@ -534,12 +534,8 @@ const api = {
   offlineRemove: (trackId: string): Promise<void> => offline.removeDownload(trackId),
   offlineClear: (): Promise<void> => offline.removeAll(),
   offlineSize: async (): Promise<number> => offline.totalBytes(),
-  // Deliberately null: on desktop this is a media:// URL the local provider
-  // plays instead of streaming. Mobile does the same swap one level lower — the
-  // sc/ym resolvers already return a local blob: URL for a downloaded track (see
-  // offlineSrcForUri above) — so handing the store a URL here would route
-  // playback through the local provider for no gain.
-  offlineLocalUrl: async (): Promise<string | null> => null,
+  offlineLocalUrl: (trackId: string): Promise<string | null> =>
+    offline.offlineSrcForTrackId(trackId),
 
   // window chrome — desktop-only, no-ops on mobile.
   windowMinimize: (): void => undefined,

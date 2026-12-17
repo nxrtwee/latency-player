@@ -300,8 +300,6 @@ export function MobileApp(): JSX.Element {
                 ? 'm-page-pop-out'
                 : 'm-page-push-out'
               : ''
-        const showDimIn = slot.role === 'leaving' && slot.dir === 'push'
-        const showDimOut = slot.role === 'entering' && slot.dir === 'pop'
         return (
           <div
             key={slot.key}
@@ -318,8 +316,6 @@ export function MobileApp(): JSX.Element {
             }}
           >
             <CustomScroll>{renderPageContent(slot.source)}</CustomScroll>
-            {showDimIn && <div className="m-page-dim m-page-dim-in" aria-hidden />}
-            {showDimOut && <div className="m-page-dim m-page-dim-out" aria-hidden />}
           </div>
         )
       })}

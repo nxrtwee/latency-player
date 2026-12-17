@@ -987,9 +987,18 @@ final class NativePlayer: NSObject {
         lastSyncedAt = 0
         attachObservers(av)
         attachTap(to: item, asset: asset)
+        if isPlaying {
+            av.play()
+            if abs(targetSpeed - 1.0) > 0.005 {
+                av.rate = targetSpeed
+            }
+        }
     }
 
     private func attachTap(to item: AVPlayerItem, asset: AVURLAsset) {
+        // MTAudioProcessingTap does not support segmented HLS (.m3u8) items and
+        // attaching an audioMix can silence offline SoundCloud HLS playback.
+        guard asset.url.pathExtension.lowercased() != "m3u8" else { return }
         asset.loadValuesAsynchronously(forKeys: ["tracks"]) { [weak self, weak item] in
             guard let self = self else { return }
             guard asset.statusOfValue(forKey: "tracks", error: nil) == .loaded,
@@ -1084,7 +1093,10 @@ final class NativePlayer: NSObject {
                 guard let self = self else { return }
                 if it.status == .readyToPlay {
                     if self.isPlaying, let av = self.player {
-                        av.rate = self.targetSpeed
+                        av.play()
+                        if abs(self.targetSpeed - 1.0) > 0.005 {
+                            av.rate = self.targetSpeed
+                        }
                     }
                     self.syncLockScreen(force: true)
                 } else if it.status == .failed {

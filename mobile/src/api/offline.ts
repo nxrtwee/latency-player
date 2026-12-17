@@ -2,7 +2,7 @@
 // and cover artwork to device storage so playback + lock-screen art work
 // completely offline on iOS and Android.
 import type { Track } from '@shared/types'
-import { resolveStream as scResolveStream } from './soundcloud'
+import { getProgressiveTranscodingUrl, resolveStream as scResolveStream } from './soundcloud'
 import { resolveStream as ymResolveStream } from './yandex'
 import { rankSpotifyCrossSourceMatches } from './crossSource'
 import {
@@ -20,6 +20,23 @@ import {
 import { isNativeAudioAvailable } from './nativeAudio'
 import { netFetch, netFetchBytes } from './net'
 
+async function resolveSoundCloudDownload(
+  trackId: string,
+  uri: string
+): Promise<{ url: string; hls: boolean }> {
+  if (isHlsUri(uri)) {
+    const prog = await getProgressiveTranscodingUrl(trackId).catch(() => null)
+    if (prog) {
+      try {
+        return { url: await scResolveStream(prog), hls: false }
+      } catch {
+        /* fall back to the HLS transcoding */
+      }
+    }
+  }
+  return { url: await scResolveStream(uri), hls: isHlsUri(uri) }
+}
+
 async function resolveDownloadUrl(
   track: Track
 ): Promise<{ url: string; hls: boolean }> {
@@ -28,10 +45,7 @@ async function resolveDownloadUrl(
       return { url: await ymResolveStream(track.altSource.uri), hls: false }
     }
     if (track.altSource.providerId === 'soundcloud') {
-      return {
-        url: await scResolveStream(track.altSource.uri),
-        hls: isHlsUri(track.altSource.uri)
-      }
+      return resolveSoundCloudDownload(track.altSource.id, track.altSource.uri)
     }
   }
   if (track.providerId === 'spotify') {
@@ -45,10 +59,7 @@ async function resolveDownloadUrl(
         }
       } else if (cand.providerId === 'soundcloud') {
         try {
-          return {
-            url: await scResolveStream(cand.uri),
-            hls: isHlsUri(cand.uri)
-          }
+          return await resolveSoundCloudDownload(cand.id, cand.uri)
         } catch {
           /* try next */
         }
@@ -59,7 +70,7 @@ async function resolveDownloadUrl(
   if (track.providerId === 'yandex') {
     return { url: await ymResolveStream(track.uri), hls: false }
   }
-  return { url: await scResolveStream(track.uri), hls: isHlsUri(track.uri) }
+  return resolveSoundCloudDownload(track.id, track.uri)
 }
 
 const KEY = 'lp.m.offline'
@@ -448,14 +459,37 @@ export async function removeAll(): Promise<void> {
   for (const e of load()) await removeDownload(e.track.id)
 }
 
+function sameYmBareId(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false
+  const ba = a.replace(/^ym:/, '')
+  const bb = b.replace(/^ym:/, '')
+  return /^\d+$/.test(ba) && ba === bb
+}
+
+function entryMatchesIdentifier(e: OfflineEntry, idOrUri: string): boolean {
+  const key = uriKey(idOrUri)
+  return (
+    e.uriKey === key ||
+    e.track.id === idOrUri ||
+    e.track.altSource?.id === idOrUri ||
+    (e.track.altSource?.uri ? uriKey(e.track.altSource.uri) === key : false) ||
+    sameYmBareId(e.track.id, idOrUri) ||
+    sameYmBareId(e.uriKey, key)
+  )
+}
+
 function findEntryForTrack(trackOrUri: Track | string): OfflineEntry | undefined {
   const list = load()
   if (typeof trackOrUri === 'string') {
-    const key = uriKey(trackOrUri)
-    return list.find((e) => e.uriKey === key || e.artLocal === trackOrUri)
+    return list.find((e) => entryMatchesIdentifier(e, trackOrUri) || e.artLocal === trackOrUri)
   }
   const key = uriKey(trackOrUri.uri)
-  return list.find((e) => e.track.id === trackOrUri.id || (key && e.uriKey === key))
+  return list.find(
+    (e) =>
+      e.track.id === trackOrUri.id ||
+      (key && e.uriKey === key) ||
+      (trackOrUri.altSource ? entryMatchesIdentifier(e, trackOrUri.altSource.id) : false)
+  )
 }
 
 export function offlineArtForUri(uri: string): string | null {
@@ -543,8 +577,13 @@ async function offlineUrlForEntry(entry: OfflineEntry): Promise<string | null> {
 }
 
 export async function offlineSrcForUri(uri: string): Promise<string | null> {
-  const key = uriKey(uri)
-  const entry = load().find((e) => e.uriKey === key || e.track.id === uri)
+  const entry = load().find((e) => entryMatchesIdentifier(e, uri))
+  if (!entry) return null
+  return offlineUrlForEntry(entry)
+}
+
+export async function offlineSrcForTrackId(trackId: string): Promise<string | null> {
+  const entry = load().find((e) => entryMatchesIdentifier(e, trackId))
   if (!entry) return null
   return offlineUrlForEntry(entry)
 }

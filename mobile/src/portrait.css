@@ -267,10 +267,13 @@ html.m .m-page-layer .home-card,
 html.m .m-page-layer .pg-tile {
   animation: none;
 }
+/* Side-by-side slide navigation: outgoing page glides cleanly off to the left
+   while incoming page enters from the right with zero overlap so both layers
+   stay transparent and background glow / wallpapers never darken or jump. */
 html.m .m-page-push-out,
 html.m .m-page-pop-in {
   z-index: 1;
-  background: var(--bg, #07070c);
+  background: transparent;
   will-change: transform;
 }
 html.m .m-page-push-out {
@@ -283,8 +286,7 @@ html.m .m-page-pop-in {
 html.m .m-page-push-in,
 html.m .m-page-pop-out {
   z-index: 2;
-  background: var(--bg, #07070c);
-  box-shadow: -14px 0 36px rgba(0, 0, 0, 0.56);
+  background: transparent;
   will-change: transform;
 }
 html.m .m-page-push-in {
@@ -293,37 +295,6 @@ html.m .m-page-push-in {
 html.m .m-page-pop-out {
   pointer-events: none;
   animation: mPopOut 0.38s cubic-bezier(0.32, 0.72, 0, 1) both;
-}
-html.m[data-theme='dynamic'] :is(.m-page-push-in, .m-page-push-out, .m-page-pop-in, .m-page-pop-out) {
-  background: rgba(6, 6, 11, 0.90);
-}
-html.m .m-page-dim {
-  position: absolute;
-  inset: 0;
-  background: #040309;
-  pointer-events: none;
-}
-html.m .m-page-dim-in {
-  animation: mDimIn 0.38s cubic-bezier(0.32, 0.72, 0, 1) both;
-}
-html.m .m-page-dim-out {
-  animation: mDimOut 0.38s cubic-bezier(0.32, 0.72, 0, 1) both;
-}
-@keyframes mDimIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 0.36;
-  }
-}
-@keyframes mDimOut {
-  from {
-    opacity: 0.36;
-  }
-  to {
-    opacity: 0;
-  }
 }
 @keyframes mPushIn {
   from {
@@ -338,12 +309,12 @@ html.m .m-page-dim-out {
     transform: translate3d(0, 0, 0);
   }
   to {
-    transform: translate3d(-28%, 0, 0);
+    transform: translate3d(-100%, 0, 0);
   }
 }
 @keyframes mPopIn {
   from {
-    transform: translate3d(-28%, 0, 0);
+    transform: translate3d(-100%, 0, 0);
   }
   to {
     transform: translate3d(0, 0, 0);

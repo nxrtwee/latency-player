@@ -4,10 +4,24 @@ import { MOBILE_WEB_UA, netFetch, netFetchBytes } from './net'
 const YTM_BASE = 'https://music.youtube.com/youtubei/v1'
 const YT_PLAYER_URL = 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false'
 const IOS_UA = 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_1 like Mac OS X)'
+const ANDROID_VR_UA =
+  'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip'
 
 const WEB_REMIX_CLIENT = {
   clientName: 'WEB_REMIX',
   clientVersion: '1.20250908.01.00',
+  hl: 'en',
+  gl: 'US'
+}
+
+const ANDROID_VR_CLIENT = {
+  clientName: 'ANDROID_VR',
+  clientVersion: '1.60.19',
+  deviceMake: 'Oculus',
+  deviceModel: 'Quest 3',
+  androidSdkVersion: 32,
+  osName: 'Android',
+  osVersion: '12L',
   hl: 'en',
   gl: 'US'
 }
@@ -631,10 +645,28 @@ async function getVisitorData(): Promise<string | undefined> {
 }
 
 const STREAM_CHUNK_BYTES = 1048575 // YT IOS client permits bytes=0-1048575 cleanly without PO token
+const VR_MAX_BYTES = 10 * 1024 * 1024 // Cap full-track fetch so base64 bridge stay fast
+
+const DIRECT_CLIENTS = [
+  {
+    name: 'ANDROID_VR',
+    client: ANDROID_VR_CLIENT,
+    clientHeaderId: '28',
+    ua: ANDROID_VR_UA,
+    maxBytes: VR_MAX_BYTES
+  },
+  {
+    name: 'IOS',
+    client: IOS_CLIENT,
+    clientHeaderId: '5',
+    ua: IOS_UA,
+    maxBytes: STREAM_CHUNK_BYTES
+  }
+] as const
 
 /**
- * Resolve & fetch playable MP4 (`itag=140`) bytes via InnerTube IOS client using
- * range-bounded HTTP fetch (avoiding open-range 403). Returns `{ bytes, mime, loudnessLufs }`.
+ * Resolve & fetch playable MP4 (`itag=140`) bytes via InnerTube direct clients
+ * (`ANDROID_VR` first to avoid IOS bot checks, then `IOS`).
  */
 export async function resolveIosAudioBytes(videoId: string): Promise<{
   bytes: Uint8Array
@@ -643,49 +675,65 @@ export async function resolveIosAudioBytes(videoId: string): Promise<{
 }> {
   const bare = videoId.replace(/^yt:/, '')
   const visitorData = await getVisitorData()
-  const res = await netFetch(YT_PLAYER_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'User-Agent': IOS_UA,
-      'X-YouTube-Client-Name': '5',
-      'X-YouTube-Client-Version': IOS_CLIENT.clientVersion
-    },
-    body: JSON.stringify({
-      context: { client: visitorData ? { ...IOS_CLIENT, visitorData } : IOS_CLIENT },
-      videoId: bare,
-      contentCheckOk: true,
-      racyCheckOk: true
-    })
-  })
-  if (!res.ok) throw new Error(`YTM player failed (${res.status})`)
-  const data = (await res.json()) as AnyObj
-  const formats: AnyObj[] = data?.streamingData?.adaptiveFormats || []
-  const audio = formats.filter((f) => typeof f.url === 'string' && String(f.mimeType || '').startsWith('audio/'))
-  const chosen =
-    audio.find((f) => f.itag === 140) ||
-    audio.find((f) => String(f.mimeType).includes('audio/mp4')) ||
-    audio[0]
-  if (!chosen?.url) {
-    throw new Error(data?.playabilityStatus?.reason || 'No playable YouTube audio format')
-  }
+  let lastErr: Error = new Error('No playable YouTube audio format')
 
-  const totalLen = Number(chosen.contentLength || 0) || STREAM_CHUNK_BYTES + 1
-  const endByte = Math.min(totalLen - 1, STREAM_CHUNK_BYTES)
-  const chunk = await netFetchBytes(chosen.url as string, {
-    'User-Agent': IOS_UA,
-    Range: `bytes=0-${endByte}`
-  })
-  if ((chunk.status !== 200 && chunk.status !== 206) || chunk.bytes.byteLength === 0) {
-    throw new Error(`YouTube stream blocked (${chunk.status})`)
+  for (const cfg of DIRECT_CLIENTS) {
+    try {
+      const res = await netFetch(YT_PLAYER_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': cfg.ua,
+          'X-YouTube-Client-Name': cfg.clientHeaderId,
+          'X-YouTube-Client-Version': cfg.client.clientVersion
+        },
+        body: JSON.stringify({
+          context: { client: visitorData ? { ...cfg.client, visitorData } : cfg.client },
+          videoId: bare,
+          contentCheckOk: true,
+          racyCheckOk: true
+        })
+      })
+      if (!res.ok) {
+        lastErr = new Error(`YTM player failed (${cfg.name} ${res.status})`)
+        continue
+      }
+      const data = (await res.json()) as AnyObj
+      const formats: AnyObj[] = data?.streamingData?.adaptiveFormats || []
+      const audio = formats.filter(
+        (f) => typeof f.url === 'string' && String(f.mimeType || '').startsWith('audio/')
+      )
+      const chosen =
+        audio.find((f) => f.itag === 140) ||
+        audio.find((f) => String(f.mimeType).includes('audio/mp4')) ||
+        audio[0]
+      if (!chosen?.url) {
+        lastErr = new Error(data?.playabilityStatus?.reason || 'No playable YouTube audio format')
+        continue
+      }
+
+      const totalLen = Number(chosen.contentLength || 0) || STREAM_CHUNK_BYTES + 1
+      const endByte = Math.min(totalLen - 1, cfg.maxBytes)
+      const chunk = await netFetchBytes(chosen.url as string, {
+        'User-Agent': cfg.ua,
+        Range: `bytes=0-${endByte}`
+      })
+      if ((chunk.status !== 200 && chunk.status !== 206) || chunk.bytes.byteLength === 0) {
+        lastErr = new Error(`YouTube stream blocked (${cfg.name} ${chunk.status})`)
+        continue
+      }
+      const lufs = data?.playerConfig?.audioConfig?.trackAbsoluteLoudnessLkfs
+      const loudnessLufs = typeof lufs === 'number' && Number.isFinite(lufs) ? lufs : undefined
+      return {
+        bytes: chunk.bytes,
+        mime: String(chosen.mimeType || 'audio/mp4').split(';')[0] || 'audio/mp4',
+        loudnessLufs
+      }
+    } catch (e) {
+      lastErr = e instanceof Error ? e : new Error(String(e))
+    }
   }
-  const lufs = data?.playerConfig?.audioConfig?.trackAbsoluteLoudnessLkfs
-  const loudnessLufs = typeof lufs === 'number' && Number.isFinite(lufs) ? lufs : undefined
-  return {
-    bytes: chunk.bytes,
-    mime: String(chosen.mimeType || 'audio/mp4').split(';')[0] || 'audio/mp4',
-    loudnessLufs
-  }
+  throw lastErr
 }
 
 const blobCache = new Map<string, { url: string; loudnessLufs?: number }>()

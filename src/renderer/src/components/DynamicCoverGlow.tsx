@@ -1,7 +1,11 @@
 import { memo, useEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { usePlayer } from '../store'
 import { useCover } from '../cover'
 import { extractDynamicAccentPalette } from '../palette'
+
+// Shared epoch so orbit rotation is mathematically continuous across any React renders.
+const GLOW_EPOCH = typeof performance !== 'undefined' ? performance.now() : 0
 
 type RgbTuple = [number, number, number]
 
@@ -136,17 +140,60 @@ export function useDynamicThemeSync(): void {
  */
 export const DynamicCoverGlow = memo(function DynamicCoverGlow(): JSX.Element | null {
   const theme = usePlayer((s) => s.theme)
-  if (theme !== 'dynamic') return null
-  return (
+  const graphics = usePlayer((s) => s.graphics)
+  const fpsLimit = usePlayer((s) => s.fpsLimit)
+  const orbitARef = useRef<HTMLDivElement>(null)
+  const orbitBRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (theme !== 'dynamic') return
+    if (graphics === 'optimized' || graphics === 'performance') {
+      if (orbitARef.current) orbitARef.current.style.transform = 'rotate(24deg)'
+      if (orbitBRef.current) orbitBRef.current.style.transform = 'rotate(210deg)'
+      return
+    }
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      return
+    }
+
+    let rafId = 0
+    let lastDraw = 0
+    const minInterval = fpsLimit > 0 && fpsLimit < 120 ? 1000 / fpsLimit : 0
+
+    const step = (now: number): void => {
+      if (!minInterval || now - lastDraw >= minInterval) {
+        lastDraw = now
+        const sec = (now - GLOW_EPOCH) / 1000
+        const degA = (sec * (360 / 26)) % 360
+        const degB = 360 - ((sec * (360 / 34)) % 360)
+        const pulse = 1 + 0.05 * Math.sin((sec * Math.PI * 2) / 34)
+        if (orbitARef.current) {
+          orbitARef.current.style.transform = `rotate(${degA.toFixed(2)}deg)`
+        }
+        if (orbitBRef.current) {
+          orbitBRef.current.style.transform = `rotate(${degB.toFixed(2)}deg) scale(${pulse.toFixed(4)})`
+        }
+      }
+      rafId = requestAnimationFrame(step)
+    }
+    rafId = requestAnimationFrame(step)
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId)
+    }
+  }, [theme, graphics, fpsLimit])
+
+  if (theme !== 'dynamic' || typeof document === 'undefined') return null
+  return createPortal(
     <div className="dyn-glow-backdrop" aria-hidden="true">
       <div className="dyn-glow-base" />
-      <div className="dyn-glow-orbit">
+      <div ref={orbitARef} className="dyn-glow-orbit">
         <div className="dyn-glow-lobe dyn-glow-source-a" />
         <div className="dyn-glow-lobe dyn-glow-source-c" />
       </div>
-      <div className="dyn-glow-orbit dyn-glow-orbit-rev">
+      <div ref={orbitBRef} className="dyn-glow-orbit dyn-glow-orbit-rev">
         <div className="dyn-glow-lobe dyn-glow-source-b" />
       </div>
-    </div>
+    </div>,
+    document.body
   )
 })

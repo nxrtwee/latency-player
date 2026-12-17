@@ -7974,9 +7974,16 @@ html[data-win-zoom-low='1'] .np-speed-pill {
   pointer-events: none;
   overflow: hidden;
   background: #06060b;
-  transform: translate3d(0, 0, 0);
-  contain: strict;
-  isolation: isolate;
+}
+
+html[data-theme='dynamic'] body,
+html[data-theme='dynamic'] #root,
+html[data-theme='dynamic'] .app {
+  background: transparent;
+}
+html[data-theme='dynamic'] .app {
+  position: relative;
+  z-index: 1;
 }
 
 .dyn-glow-base {
@@ -8009,7 +8016,6 @@ html[data-win-zoom-low='1'] .np-speed-pill {
   height: 138vmax;
   margin-left: -69vmax;
   margin-top: -69vmax;
-  animation: dynGlowOrbit 26s linear infinite;
   will-change: transform;
 }
 
@@ -8018,7 +8024,6 @@ html[data-win-zoom-low='1'] .np-speed-pill {
   height: 126vmax;
   margin-left: -63vmax;
   margin-top: -63vmax;
-  animation: dynGlowOrbitRev 34s linear infinite;
 }
 
 .dyn-glow-lobe {

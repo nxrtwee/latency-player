@@ -149,13 +149,26 @@ interface ScUser {
   track_count?: number
 }
 
+function pickPlayableTranscoding(transcodings: ScTranscoding[]): ScTranscoding | undefined {
+  return (
+    transcodings.find((t) => t.format?.protocol === 'progressive') ||
+    transcodings.find((t) => t.format?.protocol === 'hls' && t.format?.mime_type === 'audio/mpeg') ||
+    transcodings.find((t) => t.format?.protocol === 'hls' && t.format?.mime_type?.includes('mp4')) ||
+    transcodings.find(
+      (t) =>
+        t.format?.protocol === 'hls' &&
+        !t.format?.mime_type?.includes('opus') &&
+        !t.format?.mime_type?.includes('mpegurl')
+    ) ||
+    transcodings.find((t) => t.format?.protocol === 'hls')
+  )
+}
+
 function toTrack(sc: ScTrack): Track | null {
   // Unplayable with a public client_id — skip so it never reaches the queue.
   if (sc.monetization_model === 'AD_SUPPORTED') return null
   const transcodings = sc.media?.transcodings || []
-  const chosen =
-    transcodings.find((t) => t.format?.protocol === 'progressive') ||
-    transcodings.find((t) => t.format?.protocol === 'hls')
+  const chosen = pickPlayableTranscoding(transcodings)
   if (!chosen) return null
   // Carry the per-track authorization on the transcoding URL so resolveStream
   // can present it later (keeps the shared Track type unchanged).
@@ -462,6 +475,20 @@ export async function resolveStream(transcodingUrl: string): Promise<string> {
   const data = (await res.json()) as { url?: string }
   if (!data.url) throw new Error('SoundCloud returned no stream URL')
   return data.url
+}
+
+/** Prefer a progressive MP3 transcoding for offline downloads so iOS/Android save a single file when offered. */
+export async function getProgressiveTranscodingUrl(trackId: string): Promise<string | null> {
+  const bare = trackId.replace(/^sc:/, '')
+  if (!bare) return null
+  const res = await authedFetch((id) => `${API}/tracks/${encodeURIComponent(bare)}?client_id=${id}`)
+  if (!res.ok) return null
+  const sc = (await res.json()) as ScTrack
+  const transcodings = sc.media?.transcodings || []
+  const prog = transcodings.find((t) => t.format?.protocol === 'progressive')
+  if (!prog?.url) return null
+  const ta = sc.track_authorization ? `?track_authorization=${sc.track_authorization}` : ''
+  return prog.url + ta
 }
 
 // ---- authenticated (user OAuth token) ----------------------------------------

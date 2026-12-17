@@ -82,6 +82,15 @@ fi
 echo "==> UIViewControllerBasedStatusBarAppearance = false"
 
 # ---------------------------------------------------------------------------
+# 5. Allow local loopback HTTP (127.0.0.1) so AVURLAsset can stream offline
+#    HLS .m3u8 playlists served by LocalOfflineServer without TLS errors.
+# ---------------------------------------------------------------------------
+"$PB" -c "Delete :NSAppTransportSecurity" "$PLIST" >/dev/null 2>&1 || true
+"$PB" -c "Add :NSAppTransportSecurity dict" "$PLIST"
+"$PB" -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$PLIST"
+echo "==> NSAppTransportSecurity.NSAllowsLocalNetworking = true"
+
+# ---------------------------------------------------------------------------
 # 5. Lock to portrait — rotation is unwanted (and looks broken on iPad).
 #    Overwrite the supported-orientation arrays (iPhone + iPad) with portrait
 #    only. Delete-then-add so re-runs are idempotent.

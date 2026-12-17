@@ -15,6 +15,7 @@ import type { PlaybackCallbacks, PlaybackHandle, PlaybackProvider } from '@rende
 import { registerProvider } from '@renderer/providers/registry'
 import { connectElement, resumeAudio } from '@renderer/audio/analyser'
 import { createElementSpeedController } from '@renderer/providers/speedControl'
+import Hls from 'hls.js'
 import { resolveUrl } from './localfiles'
 import { createNativeAudio } from './nativeAudio'
 
@@ -54,13 +55,22 @@ function createNativeLocal(
   unsubs.push(native.on('playingChange', (d) => {
     if (!destroyed) cb.onPlayingChange(d?.playing === true)
   }))
+  unsubs.push(native.on('nativeError', (d) => {
+    if (!destroyed) cb.onError(`iOS audio: ${(d?.message as string) || 'playback failed'}`)
+  }))
 
   // Lock-screen metadata/artwork/liked sync is owned solely by mediaSession.ts
   let wantPlay = false
+  if (typeof track.durationSec === 'number' && track.durationSec > 0) {
+    cb.onDuration(track.durationSec)
+  }
   void url.then((u) => {
     if (destroyed) return
     if (!u) return cb.onError(MISSING)
-    native.load(u).then(() => { if (wantPlay && !destroyed) native.play() })
+    native
+      .load(u)
+      .then(() => { if (wantPlay && !destroyed) native.play() })
+      .catch((e) => { if (!destroyed) cb.onError(String(e)) })
   })
 
   return {
@@ -96,10 +106,21 @@ function createWebLocal(cb: PlaybackCallbacks, url: Promise<string | null>): Pla
   let destroyed = false
   let wantPlay = false
   let pendingSeek: number | null = null
+  let hls: Hls | null = null
   void url.then((u) => {
     if (destroyed) return
     if (!u) return cb.onError(MISSING)
-    audio.src = u
+    if (u.includes('.m3u8') && Hls.isSupported()) {
+      const h = new Hls()
+      hls = h
+      h.on(Hls.Events.ERROR, (_ev, data) => {
+        if (data.fatal && !destroyed) cb.onError(`HLS: ${data.details}`)
+      })
+      h.loadSource(u)
+      h.attachMedia(audio)
+    } else {
+      audio.src = u
+    }
     if (pendingSeek != null) audio.currentTime = pendingSeek
     if (wantPlay) { resumeAudio(); speedCtl.syncBeforePlay(); void audio.play().catch((e) => cb.onError(String(e))) }
   })
@@ -107,14 +128,14 @@ function createWebLocal(cb: PlaybackCallbacks, url: Promise<string | null>): Pla
   return {
     play: () => {
       wantPlay = true
-      if (!audio.src) return // the source attaches itself below, then plays
+      if (!audio.src && !hls) return // the source attaches itself below, then plays
       resumeAudio()
       speedCtl.syncBeforePlay()
       void audio.play().catch((e) => cb.onError(String(e)))
     },
     pause: () => { wantPlay = false; audio.pause() },
     seek: (sec) => {
-      if (audio.src) audio.currentTime = sec
+      if (audio.src || hls) audio.currentTime = sec
       else pendingSeek = sec
     },
     setVolume: (v) => { audio.volume = Math.min(1, Math.max(0, v)) },
@@ -123,6 +144,8 @@ function createWebLocal(cb: PlaybackCallbacks, url: Promise<string | null>): Pla
     setSpeed: (speed) => speedCtl.setSpeed(speed),
     destroy: () => {
       destroyed = true
+      hls?.destroy()
+      hls = null
       speedCtl.destroy()
       audioCtl.disconnect()
       audio.pause()

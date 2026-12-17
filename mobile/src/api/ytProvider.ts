@@ -23,12 +23,18 @@ function createNativeYt(
 ): PlaybackHandle {
   let destroyed = false
   let wantPlay = false
+  let vol = 1
+  let fadeVal = 1
+  let normDb = 0
+  let speedVal = 1
+  let pendingSeek: number | null = null
+  let delegate: PlaybackHandle | null = null
   const unsubs: (() => void)[] = []
   const hasMetaDuration = typeof track.durationSec === 'number' && track.durationSec > 0
 
   unsubs.push(
     native.on('timeUpdate', (d) => {
-      if (destroyed) return
+      if (destroyed || delegate) return
       const pos = d?.position as number | undefined
       if (typeof pos === 'number' && pos >= 0) cb.onTime(pos)
       if (hasMetaDuration) return
@@ -36,42 +42,97 @@ function createNativeYt(
       if (typeof dur === 'number' && dur > 0) cb.onDuration(dur)
     })
   )
-  unsubs.push(native.on('ended', () => { if (!destroyed) cb.onEnded() }))
-  unsubs.push(native.on('playingChange', (d) => { if (!destroyed) cb.onPlayingChange(d?.playing === true) }))
-  unsubs.push(native.on('nativeError', (d) => { if (!destroyed) cb.onError(`iOS audio: ${d?.message ?? 'playback failed'}`) }))
+  unsubs.push(native.on('ended', () => { if (!destroyed && !delegate) cb.onEnded() }))
+  unsubs.push(native.on('playingChange', (d) => { if (!destroyed && !delegate) cb.onPlayingChange(d?.playing === true) }))
+  unsubs.push(native.on('nativeError', (d) => { if (!destroyed && !delegate) cb.onError(`iOS audio: ${d?.message ?? 'playback failed'}`) }))
 
   if (typeof track.durationSec === 'number' && track.durationSec > 0) cb.onDuration(track.durationSec)
+
+  const switchToEmbed = (reason: unknown): void => {
+    if (destroyed || delegate) return
+    for (const u of unsubs) u()
+    unsubs.length = 0
+    native.destroy()
+    const msg = reason instanceof Error ? reason.message : String(reason)
+    const fallback = createWebYt(track, cb, `YouTube Music: ${msg}`)
+    delegate = fallback
+    fallback.setVolume(vol)
+    fallback.setNormalization?.(normDb)
+    fallback.setFade?.(fadeVal)
+    fallback.setSpeed?.(speedVal)
+    if (pendingSeek != null) fallback.seek(pendingSeek)
+    if (wantPlay) fallback.play()
+  }
 
   window.api
     .ytmResolveStream(track.uri)
     .then(({ url }) => {
-      if (destroyed) return
-      void native.load(url).then(() => { if (wantPlay && !destroyed) native.play() })
+      if (destroyed || delegate) return
+      void native.load(url).then(() => { if (wantPlay && !destroyed && !delegate) native.play() })
     })
     .catch((e) => {
-      if (!destroyed) cb.onError(`YouTube Music: ${e instanceof Error ? e.message : String(e)}`)
+      switchToEmbed(e)
     })
 
   return {
-    play: () => { wantPlay = true; native.play() },
-    pause: () => { wantPlay = false; native.pause() },
-    seek: (sec) => native.seek(sec),
-    setVolume: (v) => native.setVolume(v),
-    setNormalization: () => {},
-    setFade: (val, rampSec) => native.setFade(val, rampSec),
-    setSpeed: (speed) => native.setSpeed(speed),
+    play: () => {
+      wantPlay = true
+      if (delegate) delegate.play()
+      else native.play()
+    },
+    pause: () => {
+      wantPlay = false
+      if (delegate) delegate.pause()
+      else native.pause()
+    },
+    seek: (sec) => {
+      pendingSeek = sec
+      if (delegate) delegate.seek(sec)
+      else native.seek(sec)
+    },
+    setVolume: (v) => {
+      vol = v
+      if (delegate) delegate.setVolume(v)
+      else native.setVolume(v)
+    },
+    setNormalization: (db) => {
+      normDb = db
+      delegate?.setNormalization(db)
+    },
+    setFade: (val, rampSec) => {
+      fadeVal = val
+      if (delegate) delegate.setFade?.(val, rampSec)
+      else native.setFade(val, rampSec)
+    },
+    setSpeed: (speed) => {
+      speedVal = speed
+      if (delegate) delegate.setSpeed?.(speed)
+      else native.setSpeed(speed)
+    },
     canOverlap: true,
-    destroy: () => { destroyed = true; for (const u of unsubs) u(); native.destroy() }
+    destroy: () => {
+      destroyed = true
+      if (delegate) {
+        delegate.destroy()
+        delegate = null
+      }
+      for (const u of unsubs) u()
+      native.destroy()
+    }
   }
 }
 
 /**
- * Web/Android playback:
+ * Web/Android playback (and iOS fallback if direct InnerTube clients hit bot checks):
  *   1) Try hidden YouTube IFrame Embed (`enablejsapi=1`) for full-length playback.
  *   2) If embed rejects (`101`/`150`) or stalls within 6s, seamlessly fall back
- *      to direct range-bounded M4A stream (`ytmResolveStream` -> `<audio>`).
+ *      to direct range-bounded M4A stream (`ytmResolveStream` -> `<audio>`) unless already failed.
  */
-function createWebYt(track: Track, cb: PlaybackCallbacks): PlaybackHandle {
+function createWebYt(
+  track: Track,
+  cb: PlaybackCallbacks,
+  preFailedDirectError?: string
+): PlaybackHandle {
   const bare = track.uri.replace(/^yt:/, '')
   let destroyed = false
   let wantPlay = false
@@ -124,6 +185,10 @@ function createWebYt(track: Track, cb: PlaybackCallbacks): PlaybackHandle {
     if (embedTimer) { clearTimeout(embedTimer); embedTimer = null }
     if (pingTimer) { clearInterval(pingTimer); pingTimer = null }
     if (iframe) { iframe.remove(); iframe = null }
+    if (preFailedDirectError) {
+      cb.onError(preFailedDirectError)
+      return
+    }
 
     const el = new Audio()
     el.preload = 'auto'
