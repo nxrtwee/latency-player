@@ -997,8 +997,11 @@ final class NativePlayer: NSObject {
 
     private func attachTap(to item: AVPlayerItem, asset: AVURLAsset) {
         // MTAudioProcessingTap does not support segmented HLS (.m3u8) items and
-        // attaching an audioMix can silence offline SoundCloud HLS playback.
-        guard asset.url.pathExtension.lowercased() != "m3u8" else { return }
+        // attaching an audioMix can silence offline SoundCloud or YTM HLS playback.
+        let lowerUrl = asset.url.absoluteString.lowercased()
+        guard asset.url.pathExtension.lowercased() != "m3u8",
+              !lowerUrl.contains(".m3u8"),
+              !lowerUrl.contains("hls_playlist") else { return }
         asset.loadValuesAsynchronously(forKeys: ["tracks"]) { [weak self, weak item] in
             guard let self = self else { return }
             guard asset.statusOfValue(forKey: "tracks", error: nil) == .loaded,
@@ -1571,6 +1574,14 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
     private var likeHandler: NSObjectProtocol?
     private var capsuleTabBar: NativeCapsuleTabBar?
     private var miniPlayerCapsule: NativeMiniPlayerCapsule?
+    private var ytmWebPlayer: NativeYtmWebPlayer?
+    private lazy var ephemeralYtmSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.httpShouldSetCookies = false
+        cfg.timeoutIntervalForRequest = 10
+        return URLSession(configuration: cfg)
+    }()
 
     private override init() { super.init() }
 
@@ -1818,6 +1829,41 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
                     frame: frameDict
                 )
             }
+        case "resolveYtmStream":
+            guard let reqId = body["reqId"] as? String,
+                  let videoId = body["videoId"] as? String else { return }
+            resolveYtmDirect(reqId: reqId, videoId: videoId)
+        case "ytmWebLoad":
+            guard let videoId = body["videoId"] as? String else { return }
+            let autoplay = body["autoplay"] as? Bool ?? true
+            let vol = (body["volume"] as? NSNumber)?.floatValue ?? 1.0
+            let spd = (body["speed"] as? NSNumber)?.floatValue ?? 1.0
+            let seekSec = (body["seek"] as? NSNumber)?.doubleValue
+            Self.activatePlaybackSession()
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self,
+                      let host = self.webView?.superview ?? AppDelegate.shared?.window?.rootViewController?.view else { return }
+                if self.ytmWebPlayer == nil {
+                    self.ytmWebPlayer = NativeYtmWebPlayer(bridge: self)
+                }
+                self.ytmWebPlayer?.load(id: handleId, videoId: videoId, in: host, autoplay: autoplay, volume: vol, speed: spd, seek: seekSec)
+            }
+        case "ytmWebPlay":
+            Self.activatePlaybackSession()
+            DispatchQueue.main.async { [weak self] in self?.ytmWebPlayer?.play(id: handleId) }
+        case "ytmWebPause":
+            DispatchQueue.main.async { [weak self] in self?.ytmWebPlayer?.pause(id: handleId) }
+        case "ytmWebSeek":
+            let t = (body["time"] as? NSNumber)?.doubleValue ?? 0
+            DispatchQueue.main.async { [weak self] in self?.ytmWebPlayer?.seek(id: handleId, to: t) }
+        case "ytmWebVolume":
+            let v = (body["volume"] as? NSNumber)?.floatValue ?? 1.0
+            DispatchQueue.main.async { [weak self] in self?.ytmWebPlayer?.setVolume(id: handleId, volume: v) }
+        case "ytmWebSpeed":
+            let s = (body["speed"] as? NSNumber)?.floatValue ?? 1.0
+            DispatchQueue.main.async { [weak self] in self?.ytmWebPlayer?.setSpeed(id: handleId, speed: s) }
+        case "ytmWebDestroy":
+            DispatchQueue.main.async { [weak self] in self?.ytmWebPlayer?.stop(id: handleId) }
         default:
             break
         }
@@ -1920,6 +1966,14 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
     }
 
     private func loadLocalOrDataArtwork(_ artStr: String) -> UIImage? {
+        if artStr.hasPrefix("offline://") {
+            let rel = String(artStr.dropFirst("offline://".count))
+            if let fileUrl = LocalOfflineServer.shared.resolveOfflineFileURL(relativePath: rel),
+               let img = UIImage(contentsOfFile: fileUrl.path) {
+                return img
+            }
+            return nil
+        }
         if artStr.hasPrefix("data:"), let comma = artStr.firstIndex(of: ",") {
             let b64 = String(artStr[artStr.index(after: comma)...])
             if let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters) {
@@ -1972,6 +2026,22 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
             if status < 400, let data = data, let img = UIImage(data: data) {
                 self?.artworkCache.setObject(img, forKey: artKey as NSString)
                 DispatchQueue.main.async { completion(img) }
+                return
+            }
+            if (artKey.contains("yandex.net/get-") || artKey.contains("avatars.yandex.net")),
+               artKey.contains("/1000x1000"),
+               let fallbackURL = URL(string: artKey.replacingOccurrences(of: "/1000x1000", with: "/400x400")) {
+                var r2 = URLRequest(url: fallbackURL, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 8.0)
+                r2.setValue(NativeAudioBridge.browserUA, forHTTPHeaderField: "User-Agent")
+                URLSession.shared.dataTask(with: r2) { [weak self] d2, resp2, _ in
+                    let st2 = (resp2 as? HTTPURLResponse)?.statusCode ?? 200
+                    if st2 < 400, let d2 = d2, let img2 = UIImage(data: d2) {
+                        self?.artworkCache.setObject(img2, forKey: artKey as NSString)
+                        DispatchQueue.main.async { completion(img2) }
+                        return
+                    }
+                    DispatchQueue.main.async { completion(nil) }
+                }.resume()
                 return
             }
             DispatchQueue.main.async { completion(nil) }
@@ -2115,6 +2185,148 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
         DispatchQueue.main.async { [weak self] in
             self?.webView?.evaluateJavaScript(js)
         }
+    }
+
+    private func resolveYtmDirect(reqId: String, videoId: String) {
+        let bare = videoId.replacingOccurrences(of: "yt:", with: "")
+        let clients: [(name: String, num: String, ver: String, ua: String, maxBytes: Int, clientDict: [String: Any])] = [
+            (
+                name: "ANDROID_VR",
+                num: "28",
+                ver: "1.60.19",
+                ua: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                maxBytes: 10 * 1024 * 1024,
+                clientDict: [
+                    "clientName": "ANDROID_VR",
+                    "clientVersion": "1.60.19",
+                    "deviceMake": "Oculus",
+                    "deviceModel": "Quest 3",
+                    "androidSdkVersion": 32,
+                    "osName": "Android",
+                    "osVersion": "12L",
+                    "hl": "en",
+                    "gl": "US"
+                ]
+            ),
+            (
+                name: "IOS",
+                num: "5",
+                ver: "20.10.4",
+                ua: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_1 like Mac OS X)",
+                maxBytes: 1048575,
+                clientDict: [
+                    "clientName": "IOS",
+                    "clientVersion": "20.10.4",
+                    "deviceModel": "iPhone16,2",
+                    "osName": "iPhone OS",
+                    "osVersion": "18.1.0.22B83",
+                    "hl": "en",
+                    "gl": "US"
+                ]
+            )
+        ]
+
+        func attempt(_ idx: Int, lastErr: String) {
+            if idx >= clients.count {
+                self.sendEvent("ytmResolveResult", data: ["reqId": reqId, "error": lastErr])
+                return
+            }
+            let c = clients[idx]
+            guard let playerURL = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"),
+                  let bodyData = try? JSONSerialization.data(withJSONObject: [
+                      "context": ["client": c.clientDict],
+                      "videoId": bare,
+                      "contentCheckOk": true,
+                      "racyCheckOk": true
+                  ]) else {
+                attempt(idx + 1, lastErr: lastErr)
+                return
+            }
+            var req = URLRequest(url: playerURL)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue(c.ua, forHTTPHeaderField: "User-Agent")
+            req.setValue(c.num, forHTTPHeaderField: "X-YouTube-Client-Name")
+            req.setValue(c.ver, forHTTPHeaderField: "X-YouTube-Client-Version")
+            req.httpBody = bodyData
+
+            ephemeralYtmSession.dataTask(with: req) { [weak self] data, resp, err in
+                guard let self = self else { return }
+                if let err = err {
+                    attempt(idx + 1, lastErr: err.localizedDescription)
+                    return
+                }
+                let httpCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                guard httpCode >= 200, httpCode < 300, let data = data,
+                      let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                    attempt(idx + 1, lastErr: "YTM player failed (\(c.name) \(httpCode))")
+                    return
+                }
+                let playability = json["playabilityStatus"] as? [String: Any]
+                let reason = (playability?["reason"] as? String) ?? "No playable YouTube audio format"
+                let streaming = json["streamingData"] as? [String: Any]
+                let adaptive = (streaming?["adaptiveFormats"] as? [[String: Any]]) ?? []
+                let audioFmts = adaptive.filter {
+                    ($0["url"] as? String) != nil && (($0["mimeType"] as? String)?.hasPrefix("audio/") == true)
+                }
+                let chosen = audioFmts.first(where: { ($0["itag"] as? Int) == 140 })
+                    ?? audioFmts.first(where: { ($0["mimeType"] as? String)?.contains("audio/mp4") == true })
+                    ?? audioFmts.first
+                guard let streamStr = chosen?["url"] as? String, let streamURL = URL(string: streamStr) else {
+                    attempt(idx + 1, lastErr: reason)
+                    return
+                }
+                let lenVal: Int = {
+                    if let s = chosen?["contentLength"] as? String, let n = Int(s), n > 0 { return n }
+                    if let n = chosen?["contentLength"] as? Int, n > 0 { return n }
+                    return c.maxBytes + 1
+                }()
+                let endByte = min(lenVal - 1, c.maxBytes)
+                var dlReq = URLRequest(url: streamURL)
+                dlReq.setValue(c.ua, forHTTPHeaderField: "User-Agent")
+                dlReq.setValue("bytes=0-\(endByte)", forHTTPHeaderField: "Range")
+
+                var lufs: Double?
+                if let pCfg = json["playerConfig"] as? [String: Any],
+                   let aCfg = pCfg["audioConfig"] as? [String: Any],
+                   let lkfs = aCfg["trackAbsoluteLoudnessLkfs"] as? Double,
+                   lkfs.isFinite {
+                    lufs = lkfs
+                }
+
+                self.ephemeralYtmSession.dataTask(with: dlReq) { [weak self] audioData, dlResp, dlErr in
+                    guard let self = self else { return }
+                    let dlStatus = (dlResp as? HTTPURLResponse)?.statusCode ?? 0
+                    guard dlErr == nil, (dlStatus == 200 || dlStatus == 206),
+                          let audioData = audioData, !audioData.isEmpty else {
+                        attempt(idx + 1, lastErr: dlErr?.localizedDescription ?? "YouTube stream blocked (\(c.name) \(dlStatus))")
+                        return
+                    }
+                    let fm = FileManager.default
+                    let tmpDir = URL(fileURLWithPath: NSTemporaryDirectory())
+                    if let files = try? fm.contentsOfDirectory(at: tmpDir, includingPropertiesForKeys: [.creationDateKey]) {
+                        let cutoff = Date().addingTimeInterval(-1800)
+                        for f in files where f.lastPathComponent.hasPrefix("lp_ytm_") {
+                            if let attrs = try? f.resourceValues(forKeys: [.creationDateKey]),
+                               let created = attrs.creationDate, created < cutoff {
+                                try? fm.removeItem(at: f)
+                            }
+                        }
+                    }
+                    let outFile = tmpDir.appendingPathComponent("lp_ytm_\(reqId).m4a")
+                    do {
+                        try audioData.write(to: outFile)
+                        var payload: [String: Any] = ["reqId": reqId, "tempUrl": outFile.absoluteString]
+                        if let lufs = lufs { payload["loudnessLufs"] = lufs }
+                        self.sendEvent("ytmResolveResult", data: payload)
+                    } catch {
+                        attempt(idx + 1, lastErr: error.localizedDescription)
+                    }
+                }.resume()
+            }.resume()
+        }
+
+        attempt(0, lastErr: "No playable YouTube audio format")
     }
 
     // MARK: - In-App OAuth Presentation
@@ -2892,17 +3104,24 @@ final class NativeMiniPlayerCapsule: UIView, UIGestureRecognizerDelegate {
             currentTrackId = ""
             currentArtworkKey = ""
             coverImageView.image = nil
+            coverPlaceholder.isHidden = false
         } else if trackId != currentTrackId || artwork != currentArtworkKey {
+            if trackId != currentTrackId {
+                coverImageView.image = nil
+                coverPlaceholder.isHidden = false
+            }
             currentTrackId = trackId
             currentArtworkKey = artwork
             artworkToken += 1
             let token = artworkToken
             if artwork.isEmpty {
                 coverImageView.image = nil
+                coverPlaceholder.isHidden = false
             } else {
                 bridge?.fetchArtworkImage(artwork) { [weak self] img in
                     guard let self = self, token == self.artworkToken else { return }
                     self.coverImageView.image = img
+                    self.coverPlaceholder.isHidden = (img != nil)
                 }
             }
         }
@@ -3571,6 +3790,244 @@ private final class CapsuleTabItemView: UIControl {
             self.titleLabel.textColor = color
         }
         iconView.tintColor = color
+    }
+}
+
+// MARK: - NativeYtmWebPlayer (real WKWebView fallback on iOS when direct InnerTube hits bot-check)
+
+final class NativeYtmWebPlayer: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    private weak var bridge: NativeAudioBridge?
+    private var webView: WKWebView?
+    private var pollTimer: Timer?
+    private var activeId: String?
+    private var wantPlay = false
+    private var volume: Float = 1.0
+    private var speed: Float = 1.0
+    private var pendingSeek: Double?
+    private var lastReportedPlaying: Bool?
+    private var startedAt: CFTimeInterval = 0
+    private var reportedError = false
+    private var foundHls = false
+
+    init(bridge: NativeAudioBridge) {
+        self.bridge = bridge
+        super.init()
+    }
+
+    private static let hookScript = """
+    (() => {
+      if (window.__lpYtmHooked) return;
+      window.__lpYtmHooked = true;
+      const reportUrl = (u) => {
+        if (typeof u === 'string' && u.startsWith('https://') && !window.__lpYtmHlsUrl) {
+          window.__lpYtmHlsUrl = u;
+          try { window.webkit.messageHandlers.lpYtmWeb.postMessage({ type: 'hls', url: u }); } catch {}
+        }
+      };
+      const scanResp = (obj) => {
+        try {
+          if (!obj || typeof obj !== 'object') return;
+          if (obj.streamingData && typeof obj.streamingData.hlsManifestUrl === 'string') {
+            reportUrl(obj.streamingData.hlsManifestUrl);
+          }
+        } catch {}
+      };
+      const origJson = Response.prototype.json;
+      Response.prototype.json = function() {
+        return origJson.apply(this, arguments).then((data) => { scanResp(data); return data; });
+      };
+      try { if (window.ytInitialPlayerResponse) scanResp(window.ytInitialPlayerResponse); } catch {}
+    })();
+    """
+
+    private func ensureWebView(in host: UIView) -> WKWebView {
+        if let wv = webView { return wv }
+        let ucc = WKUserContentController()
+        ucc.add(self, name: "lpYtmWeb")
+        ucc.addUserScript(WKUserScript(source: Self.hookScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        let cfg = WKWebViewConfiguration()
+        cfg.userContentController = ucc
+        cfg.allowsInlineMediaPlayback = true
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        cfg.websiteDataStore = .default()
+        let wv = WKWebView(frame: CGRect(x: -8, y: -8, width: 2, height: 2), configuration: cfg)
+        wv.customUserAgent = NativeAudioBridge.browserUA
+        wv.alpha = 0.01
+        wv.isUserInteractionEnabled = false
+        wv.navigationDelegate = self
+        host.insertSubview(wv, at: 0)
+        webView = wv
+        return wv
+    }
+
+    func load(id: String, videoId: String, in host: UIView, autoplay: Bool, volume: Float, speed: Float, seek: Double?) {
+        pollTimer?.invalidate()
+        pollTimer = nil
+        activeId = id
+        wantPlay = autoplay
+        self.volume = volume
+        self.speed = speed
+        pendingSeek = seek
+        lastReportedPlaying = nil
+        startedAt = CACurrentMediaTime()
+        reportedError = false
+        foundHls = false
+
+        let bare = videoId.replacingOccurrences(of: "yt:", with: "")
+        let wv = ensureWebView(in: host)
+        if let url = URL(string: "https://m.youtube.com/watch?v=\(bare)") {
+            wv.load(URLRequest(url: url))
+        }
+        startPolling()
+    }
+
+    func play(id: String) {
+        guard activeId == id else { return }
+        wantPlay = true
+    }
+
+    func pause(id: String) {
+        guard activeId == id else { return }
+        wantPlay = false
+    }
+
+    func seek(id: String, to sec: Double) {
+        guard activeId == id else { return }
+        pendingSeek = sec
+    }
+
+    func setVolume(id: String, volume: Float) {
+        guard activeId == id else { return }
+        self.volume = max(0, min(1, volume))
+    }
+
+    func setSpeed(id: String, speed: Float) {
+        guard activeId == id else { return }
+        self.speed = max(0.5, min(2.0, speed))
+    }
+
+    func stop(id: String) {
+        guard activeId == id else { return }
+        activeId = nil
+        wantPlay = false
+        pollTimer?.invalidate()
+        pollTimer = nil
+        webView?.evaluateJavaScript("try{var v=document.querySelector('video');if(v){v.pause();v.src='';}}catch{}")
+        webView?.loadHTMLString("", baseURL: nil)
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "lpYtmWeb",
+              let body = message.body as? [String: Any],
+              (body["type"] as? String) == "hls",
+              let hlsUrl = body["url"] as? String,
+              let id = activeId, !foundHls else { return }
+        foundHls = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.activeId == id else { return }
+            self.pollTimer?.invalidate()
+            self.pollTimer = nil
+            self.webView?.evaluateJavaScript("try{var v=document.querySelector('video');if(v){v.pause();}}catch{}")
+            self.webView?.loadHTMLString("", baseURL: nil)
+            self.bridge?.sendEvent("ytmWebStreamFound", id: id, data: ["url": hlsUrl])
+        }
+    }
+
+    private func startPolling() {
+        pollTimer?.invalidate()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
+            guard let self = self, let id = self.activeId, let wv = self.webView, !self.foundHls else { return }
+            let seekJs = self.pendingSeek != nil ? String(self.pendingSeek!) : "null"
+            let js = """
+            (() => {
+              const hls = window.__lpYtmHlsUrl || window.ytInitialPlayerResponse?.streamingData?.hlsManifestUrl;
+              if (typeof hls === 'string' && hls.startsWith('https://')) {
+                return { hls };
+              }
+              const v = document.querySelector('video');
+              if (!v) {
+                const st = window.ytInitialPlayerResponse?.playabilityStatus;
+                return { missing: true, status: st?.status || '', reason: st?.reason || '' };
+              }
+              const ad = !!document.querySelector('.ad-showing');
+              if (ad) {
+                v.muted = true;
+                try { document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button')?.click(); } catch {}
+                return { ad: true };
+              }
+              v.muted = false;
+              v.volume = \(self.volume);
+              try { v.preservesPitch = false; v.mozPreservesPitch = false; v.webkitPreservesPitch = false; } catch {}
+              if (Math.abs(v.playbackRate - \(self.speed)) > 0.01) v.playbackRate = \(self.speed);
+              const wantSeek = \(seekJs);
+              if (wantSeek !== null && v.readyState >= 1) {
+                try { v.currentTime = wantSeek; } catch {}
+              }
+              const wantPlay = \(self.wantPlay ? "true" : "false");
+              if (wantPlay && v.paused && !v.ended) {
+                try { document.querySelector('.ytp-play-button,.player-control-play-pause-icon')?.click(); } catch {}
+                try { v.play().catch(()=>{}); } catch {}
+              } else if (!wantPlay && !v.paused) {
+                v.pause();
+              }
+              return {
+                t: v.currentTime || 0,
+                d: (isFinite(v.duration) && v.duration > 0) ? v.duration : 0,
+                p: !v.paused && !v.ended,
+                ended: !!v.ended,
+                rs: v.readyState || 0,
+                seekApplied: wantSeek !== null && v.readyState >= 1,
+                src: (typeof v.currentSrc === 'string' && v.currentSrc.startsWith('https://')) ? v.currentSrc : ''
+              };
+            })()
+            """
+            wv.evaluateJavaScript(js) { [weak self] res, _ in
+                guard let self = self, self.activeId == id, !self.foundHls,
+                      let dict = res as? [String: Any] else { return }
+                if let hls = dict["hls"] as? String, !hls.isEmpty {
+                    self.foundHls = true
+                    self.pollTimer?.invalidate()
+                    self.pollTimer = nil
+                    wv.evaluateJavaScript("try{var v=document.querySelector('video');if(v){v.pause();}}catch{}")
+                    wv.loadHTMLString("", baseURL: nil)
+                    self.bridge?.sendEvent("ytmWebStreamFound", id: id, data: ["url": hls])
+                    return
+                }
+                if let srcUrl = dict["src"] as? String, !srcUrl.isEmpty {
+                    self.foundHls = true
+                    self.pollTimer?.invalidate()
+                    self.pollTimer = nil
+                    wv.evaluateJavaScript("try{var v=document.querySelector('video');if(v){v.pause();}}catch{}")
+                    wv.loadHTMLString("", baseURL: nil)
+                    self.bridge?.sendEvent("ytmWebStreamFound", id: id, data: ["url": srcUrl])
+                    return
+                }
+                if (dict["seekApplied"] as? Bool) == true {
+                    self.pendingSeek = nil
+                }
+                if (dict["missing"] as? Bool) == true {
+                    if !self.reportedError,
+                       (dict["status"] as? String) == "LOGIN_REQUIRED",
+                       CACurrentMediaTime() - self.startedAt > 6.0 {
+                        self.reportedError = true
+                        let reason = (dict["reason"] as? String) ?? "Sign in to confirm you're not a bot"
+                        self.bridge?.sendEvent("ytmWebError", id: id, data: ["message": "YouTube Music: \(reason)"])
+                    }
+                    return
+                }
+                if let t = dict["t"] as? Double, let d = dict["d"] as? Double {
+                    self.bridge?.sendEvent("ytmWebTime", id: id, data: ["position": t, "duration": d])
+                }
+                let p = (dict["p"] as? Bool) ?? false
+                if p != self.lastReportedPlaying {
+                    self.lastReportedPlaying = p
+                    self.bridge?.sendEvent("ytmWebPlaying", id: id, data: ["playing": p])
+                }
+                if (dict["ended"] as? Bool) == true {
+                    self.bridge?.sendEvent("ytmWebEnded", id: id, data: [:])
+                }
+            }
+        }
     }
 }
 

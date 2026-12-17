@@ -3,7 +3,7 @@ import type { PlaybackCallbacks, PlaybackHandle, PlaybackProvider } from '@rende
 import { registerProvider } from '@renderer/providers/registry'
 import { createElementSpeedController, normalizeSpeed } from '@renderer/providers/speedControl'
 import { makeTrackAudio } from './graphAudio'
-import { createNativeAudio } from './nativeAudio'
+import { createNativeAudio, onNativeGlobal, postNativeMessage } from './nativeAudio'
 
 const ytProvider: PlaybackProvider = {
   id: 'youtube',
@@ -25,7 +25,6 @@ function createNativeYt(
   let wantPlay = false
   let vol = 1
   let fadeVal = 1
-  let normDb = 0
   let speedVal = 1
   let pendingSeek: number | null = null
   let delegate: PlaybackHandle | null = null
@@ -48,20 +47,132 @@ function createNativeYt(
 
   if (typeof track.durationSec === 'number' && track.durationSec > 0) cb.onDuration(track.durationSec)
 
-  const switchToEmbed = (reason: unknown): void => {
+  const switchToNativeYtmWeb = (reason: unknown): void => {
     if (destroyed || delegate) return
     for (const u of unsubs) u()
     unsubs.length = 0
     native.destroy()
-    const msg = reason instanceof Error ? reason.message : String(reason)
-    const fallback = createWebYt(track, cb, `YouTube Music: ${msg}`)
-    delegate = fallback
-    fallback.setVolume(vol)
-    fallback.setNormalization?.(normDb)
-    fallback.setFade?.(fadeVal)
-    fallback.setSpeed?.(speedVal)
-    if (pendingSeek != null) fallback.seek(pendingSeek)
-    if (wantPlay) fallback.play()
+    const bare = track.uri.replace(/^yt:/, '')
+    const fallbackId = native.id
+    const preErr = `YouTube Music: ${reason instanceof Error ? reason.message : String(reason)}`
+    const webUnsubs: (() => void)[] = []
+    let webDestroyed = false
+    let promoted: ReturnType<typeof createNativeAudio> | null = null
+    const promoUnsubs: (() => void)[] = []
+
+    const applyWebVol = (): void => {
+      if (webDestroyed) return
+      if (promoted) {
+        promoted.setVolume(vol)
+        promoted.setFade(fadeVal)
+        return
+      }
+      postNativeMessage({ action: 'ytmWebVolume', id: fallbackId, volume: Math.max(0, Math.min(1, vol * fadeVal)) })
+    }
+
+    webUnsubs.push(
+      onNativeGlobal('ytmWebStreamFound', (d) => {
+        if (webDestroyed || promoted || d?._id !== fallbackId || typeof d.url !== 'string') return
+        const p = createNativeAudio()
+        if (!p) return
+        promoted = p
+        for (const u of webUnsubs) u()
+        webUnsubs.length = 0
+        postNativeMessage({ action: 'ytmWebDestroy', id: fallbackId })
+        promoUnsubs.push(
+          p.on('timeUpdate', (td) => {
+            if (webDestroyed) return
+            const pos = td?.position as number | undefined
+            if (typeof pos === 'number' && pos >= 0) cb.onTime(pos)
+            if (!hasMetaDuration) {
+              const dur = td?.duration as number | undefined
+              if (typeof dur === 'number' && dur > 0) cb.onDuration(dur)
+            }
+          }),
+          p.on('ended', () => { if (!webDestroyed) cb.onEnded() }),
+          p.on('playingChange', (pd) => { if (!webDestroyed) cb.onPlayingChange(pd?.playing === true) }),
+          p.on('nativeError', (ed) => { if (!webDestroyed) cb.onError(`iOS audio: ${ed?.message ?? 'playback failed'}`) })
+        )
+        p.setVolume(vol)
+        p.setFade(fadeVal)
+        p.setSpeed(normalizeSpeed(speedVal))
+        void p.load(d.url).then(() => {
+          if (webDestroyed) return
+          if (pendingSeek != null && pendingSeek > 0) p.seek(pendingSeek)
+          if (wantPlay) p.play()
+        })
+      }),
+      onNativeGlobal('ytmWebTime', (d) => {
+        if (webDestroyed || promoted || d?._id !== fallbackId) return
+        if (typeof d.position === 'number' && d.position >= 0) cb.onTime(d.position)
+        if (!hasMetaDuration && typeof d.duration === 'number' && d.duration > 0) cb.onDuration(d.duration)
+      }),
+      onNativeGlobal('ytmWebPlaying', (d) => {
+        if (webDestroyed || promoted || d?._id !== fallbackId) return
+        cb.onPlayingChange(d.playing === true)
+      }),
+      onNativeGlobal('ytmWebEnded', (d) => {
+        if (webDestroyed || promoted || d?._id !== fallbackId) return
+        cb.onEnded()
+      }),
+      onNativeGlobal('ytmWebError', (d) => {
+        if (webDestroyed || promoted || d?._id !== fallbackId) return
+        cb.onError((d.message as string) || preErr)
+      })
+    )
+
+    delegate = {
+      canOverlap: false,
+      play: () => {
+        wantPlay = true
+        if (promoted) promoted.play()
+        else postNativeMessage({ action: 'ytmWebPlay', id: fallbackId })
+      },
+      pause: () => {
+        wantPlay = false
+        if (promoted) promoted.pause()
+        else postNativeMessage({ action: 'ytmWebPause', id: fallbackId })
+      },
+      seek: (sec: number) => {
+        pendingSeek = sec
+        if (promoted) promoted.seek(sec)
+        else postNativeMessage({ action: 'ytmWebSeek', id: fallbackId, time: sec })
+      },
+      setVolume: (v: number) => {
+        vol = v
+        applyWebVol()
+      },
+      setNormalization: () => {},
+      setFade: (val: number) => {
+        fadeVal = val
+        applyWebVol()
+      },
+      setSpeed: (speed: number) => {
+        speedVal = normalizeSpeed(speed)
+        if (promoted) promoted.setSpeed(speedVal)
+        else postNativeMessage({ action: 'ytmWebSpeed', id: fallbackId, speed: speedVal })
+      },
+      destroy: () => {
+        webDestroyed = true
+        for (const u of webUnsubs) u()
+        for (const u of promoUnsubs) u()
+        if (promoted) {
+          promoted.destroy()
+          promoted = null
+        }
+        postNativeMessage({ action: 'ytmWebDestroy', id: fallbackId })
+      }
+    }
+
+    postNativeMessage({
+      action: 'ytmWebLoad',
+      id: fallbackId,
+      videoId: bare,
+      autoplay: wantPlay,
+      volume: Math.max(0, Math.min(1, vol * fadeVal)),
+      speed: normalizeSpeed(speedVal),
+      seek: pendingSeek ?? undefined
+    })
   }
 
   window.api
@@ -71,7 +182,7 @@ function createNativeYt(
       void native.load(url).then(() => { if (wantPlay && !destroyed && !delegate) native.play() })
     })
     .catch((e) => {
-      switchToEmbed(e)
+      switchToNativeYtmWeb(e)
     })
 
   return {
@@ -96,7 +207,6 @@ function createNativeYt(
       else native.setVolume(v)
     },
     setNormalization: (db) => {
-      normDb = db
       delegate?.setNormalization(db)
     },
     setFade: (val, rampSec) => {
@@ -298,7 +408,11 @@ function createWebYt(
     fr.id = frameId
     fr.allow = 'autoplay; encrypted-media'
     fr.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0.01;pointer-events:none;border:0;'
-    fr.src = `https://www.youtube.com/embed/${encodeURIComponent(bare)}?enablejsapi=1&playsinline=1&autoplay=${wantPlay ? '1' : '0'}&rel=0&controls=0&origin=${encodeURIComponent(location.origin)}`
+    const safeOrigin =
+      location.protocol === 'https:' && location.hostname !== 'localhost'
+        ? `&origin=${encodeURIComponent(location.origin)}`
+        : ''
+    fr.src = `https://www.youtube.com/embed/${encodeURIComponent(bare)}?enablejsapi=1&playsinline=1&autoplay=${wantPlay ? '1' : '0'}&rel=0&controls=0${safeOrigin}`
     fr.addEventListener('load', () => {
       fr.contentWindow?.postMessage(JSON.stringify({ event: 'listening', id: frameId }), '*')
     })

@@ -1,4 +1,5 @@
 import type { Album, Artist, Track } from '@shared/types'
+import { resolveYtmNativeStream } from './nativeAudio'
 import { MOBILE_WEB_UA, netFetch, netFetchBytes } from './net'
 
 const YTM_BASE = 'https://music.youtube.com/youtubei/v1'
@@ -126,19 +127,28 @@ function parseCompactCount(raw: string): number | undefined {
   return Math.round(val)
 }
 
-function upgradeThumbUrl(url: string, target = 544): string {
-  if (url.includes('lh3.googleusercontent.com') || url.includes('yt3.ggpht.com')) {
-    if (/=[whs]\d+/.test(url)) return url.replace(/=[whs]\d+[^&?\s]*/g, `=w${target}-h${target}-l90-rj`)
+function upgradeThumbUrl(url: string, target = 800): string {
+  let u = url.startsWith('//') ? `https:${url}` : url
+  if (u.includes('googleusercontent.com') || u.includes('ggpht.com')) {
+    if (/=[whs]\d+/.test(u)) {
+      u = u.replace(/=[whs]\d+[^&?\s]*/g, `=w${target}-h${target}-l90-rj`)
+    }
+    u = u.replace(/\/s\d+(?:-[^/]+)?\//g, `/s${target}/`)
+  } else if (u.includes('ytimg.com/vi')) {
+    u = u.replace(/\/(?:default|mqdefault|hqdefault)\.(?:jpg|webp)(?=$|\?)/i, '/sddefault.jpg')
   }
-  return url
+  return u
 }
 
-function bestThumb(thumbs?: { url?: string; width?: number; height?: number }[], target = 544): string | undefined {
+function bestThumb(thumbs?: { url?: string; width?: number; height?: number }[], target = 800): string | undefined {
   if (!Array.isArray(thumbs) || thumbs.length === 0) return undefined
-  const sorted = [...thumbs].filter((t) => t?.url).sort((a, b) => (b.width || 0) - (a.width || 0))
-  const u = sorted[0]?.url
+  const indexed = thumbs
+    .map((t, idx) => ({ url: t?.url, score: (t?.width || 0) > 0 ? (t!.width as number) : idx + 1 }))
+    .filter((x): x is { url: string; score: number } => Boolean(x.url))
+  indexed.sort((a, b) => b.score - a.score)
+  const u = indexed[0]?.url
   if (!u) return undefined
-  return upgradeThumbUrl(u.startsWith('//') ? `https:${u}` : u, target)
+  return upgradeThumbUrl(u, target)
 }
 
 function isArtistBrowseId(id?: string, pageType?: string): boolean {
@@ -255,7 +265,7 @@ function parseResponsiveTrack(
   const thumbs =
     renderer.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails ||
     renderer.thumbnailRenderer?.musicThumbnailRenderer?.thumbnail?.thumbnails
-  const artwork = bestThumb(thumbs, 544) || fallbackThumb || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
+  const artwork = bestThumb(thumbs, 800) || (fallbackThumb ? upgradeThumbUrl(fallbackThumb, 800) : undefined) || `https://i.ytimg.com/vi/${videoId}/sddefault.jpg`
 
   return {
     id: `yt:${videoId}`,
@@ -284,7 +294,7 @@ function parsePanelTrack(renderer: AnyObj): Track | null {
   const artists = extractArtistsFromRuns(bylineRuns)
   const album = extractAlbumFromRuns(bylineRuns)
   const durationSec = parseDurationSec(runsText(renderer.lengthText?.runs))
-  const artwork = bestThumb(renderer.thumbnail?.thumbnails, 544) || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
+  const artwork = bestThumb(renderer.thumbnail?.thumbnails, 800) || `https://i.ytimg.com/vi/${videoId}/sddefault.jpg`
 
   return {
     id: `yt:${videoId}`,
@@ -560,7 +570,7 @@ export async function getArtistAlbums(artistId: string, limit = 30): Promise<Alb
           kind: 'album',
           title,
           artist: extractArtistsFromRuns(r.subtitle?.runs).map((a) => a.name).join(', ') || undefined,
-          cover: bestThumb(r.thumbnailRenderer?.musicThumbnailRenderer?.thumbnail?.thumbnails, 544),
+          cover: bestThumb(r.thumbnailRenderer?.musicThumbnailRenderer?.thumbnail?.thumbnails, 800),
           year: ym ? Number(ym[1]) : undefined
         })
       }
@@ -582,7 +592,7 @@ export async function getAlbumTracks(albumId: string): Promise<Track[]> {
     const fallbackThumb = bestThumb(
       hdr?.thumbnail?.croppedSquareThumbnailRenderer?.thumbnail?.thumbnails ||
         hdr?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails,
-      544
+      800
     )
     const fallbackArtists = extractArtistsFromRuns(hdr?.subtitle?.runs || hdr?.straplineTextOne?.runs)
 
@@ -674,7 +684,6 @@ export async function resolveIosAudioBytes(videoId: string): Promise<{
   loudnessLufs?: number
 }> {
   const bare = videoId.replace(/^yt:/, '')
-  const visitorData = await getVisitorData()
   let lastErr: Error = new Error('No playable YouTube audio format')
 
   for (const cfg of DIRECT_CLIENTS) {
@@ -688,7 +697,7 @@ export async function resolveIosAudioBytes(videoId: string): Promise<{
           'X-YouTube-Client-Version': cfg.client.clientVersion
         },
         body: JSON.stringify({
-          context: { client: visitorData ? { ...cfg.client, visitorData } : cfg.client },
+          context: { client: cfg.client },
           videoId: bare,
           contentCheckOk: true,
           racyCheckOk: true
@@ -742,6 +751,15 @@ export async function resolveStream(videoId: string): Promise<{ url: string; lou
   const bare = videoId.replace(/^yt:/, '')
   const cached = blobCache.get(bare)
   if (cached) return cached
+
+  // On iOS native, resolve via ephemeral cookie-free URLSession straight to a temp file.
+  const nativeRes = await resolveYtmNativeStream(bare)
+  if (nativeRes?.tempUrl) {
+    return { url: nativeRes.tempUrl, loudnessLufs: nativeRes.loudnessLufs }
+  }
+  if (nativeRes?.error) {
+    throw new Error(nativeRes.error)
+  }
 
   const { bytes, mime, loudnessLufs } = await resolveIosAudioBytes(bare)
   const url = URL.createObjectURL(new Blob([bytes.buffer as ArrayBuffer], { type: mime }))

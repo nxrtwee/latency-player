@@ -163,7 +163,8 @@ interface YmArtist {
 
 function cover(uri: string | undefined, size: string): string | undefined {
   if (!uri) return undefined
-  return 'https://' + uri.replace('%%', size)
+  const clean = uri.replace('%%', size).replace(/^\/\//, 'https://')
+  return /^https?:\/\//i.test(clean) ? clean : `https://${clean}`
 }
 
 function toTrack(t: YmTrack): Track | null {

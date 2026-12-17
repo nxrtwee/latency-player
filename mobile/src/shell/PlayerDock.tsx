@@ -1,7 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { usePlayer } from '@renderer/store'
 import { useT } from '@renderer/i18n'
-import { useCover } from '@renderer/cover'
+import { upgradeCoverUrl, useCover } from '@renderer/cover'
 import { PlayerBar } from '@renderer/components/PlayerBar'
 import { offlineArtFileForTrack } from '../api/offline'
 import {
@@ -17,6 +17,17 @@ const THEME_HEX: Record<string, string> = {
   purple: '#8b5cff',
   blue: '#3aa0ff',
   pink: '#ff48d0'
+}
+
+const blobDataCache = new Map<string, string>()
+function rememberBlobData(blobUrl: string, dataUrl: string): void {
+  if (blobDataCache.has(blobUrl)) blobDataCache.delete(blobUrl)
+  blobDataCache.set(blobUrl, dataUrl)
+  while (blobDataCache.size > 8) {
+    const oldest = blobDataCache.keys().next().value
+    if (!oldest) break
+    blobDataCache.delete(oldest)
+  }
 }
 
 /**
@@ -50,12 +61,49 @@ export function PlayerDock({ chromeHidden = false }: { chromeHidden?: boolean })
 
   const track = currentIndex >= 0 ? queue[currentIndex] : undefined
   const cover = useCover(track)
+  const [resolvedBlobArt, setResolvedBlobArt] = useState<string>('')
   const liked = track
     ? likes.some((x) => x.id === track.id) || scLikes.some((x) => x.id === track.id)
     : false
   const progress = durationSec > 0 ? Math.min(1, Math.max(0, positionSec / durationSec)) : 0
   const accentHex =
     theme === 'dynamic' ? dynamicAccent : theme === 'custom' ? customAccent : THEME_HEX[theme] || '#ff2e54'
+
+  useEffect(() => {
+    if (!nativeIOS || !cover || !cover.startsWith('blob:')) {
+      setResolvedBlobArt('')
+      return
+    }
+    const cached = blobDataCache.get(cover)
+    if (cached) {
+      setResolvedBlobArt(cached)
+      return
+    }
+    let cancelled = false
+    setResolvedBlobArt('')
+    fetch(cover)
+      .then((r) => r.blob())
+      .then(
+        (blob) =>
+          new Promise<string>((res, rej) => {
+            const fr = new FileReader()
+            fr.onload = () => res(typeof fr.result === 'string' ? fr.result : '')
+            fr.onerror = () => rej(new Error('FileReader failed'))
+            fr.readAsDataURL(blob)
+          })
+      )
+      .then((dataUrl) => {
+        if (cancelled || !dataUrl) return
+        rememberBlobData(cover, dataUrl)
+        setResolvedBlobArt(dataUrl)
+      })
+      .catch(() => {
+        /* fallback to remote URL */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [nativeIOS, cover])
 
   useEffect(() => {
     if (!nativeIOS) return
@@ -95,12 +143,16 @@ export function PlayerDock({ chromeHidden = false }: { chromeHidden?: boolean })
           }
         }
       }
-      const safeNativeCover = cover && !cover.startsWith('blob:') ? cover : ''
+      const safeNativeCover =
+        cover && cover.startsWith('blob:')
+          ? resolvedBlobArt || blobDataCache.get(cover) || ''
+          : cover || ''
+      const fallbackRemoteArt = track?.artwork ? upgradeCoverUrl(track.artwork) || track.artwork : ''
       const nativeArt = track
         ? customCovers[track.id] ||
           offlineArtFileForTrack(track) ||
           safeNativeCover ||
-          track.artwork ||
+          fallbackRemoteArt ||
           ''
         : ''
       syncNativeMiniPlayer({
@@ -125,6 +177,7 @@ export function PlayerDock({ chromeHidden = false }: { chromeHidden?: boolean })
     chromeHidden,
     track,
     cover,
+    resolvedBlobArt,
     customCovers,
     liked,
     isPlaying,

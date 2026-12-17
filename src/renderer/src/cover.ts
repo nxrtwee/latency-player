@@ -34,6 +34,17 @@ export function upgradeCoverUrl(url?: string): string | undefined {
   if (url.includes('sndcdn.com')) {
     return url.replace(/-(large|badge|small|tiny|mini)\./, '-t500x500.')
   }
+  // YouTube Music: upgrade low-res Google CDN thumbnails and default/mq/hq ytimg thumbs
+  if (url.includes('googleusercontent.com') || url.includes('ggpht.com')) {
+    let u = url.startsWith('//') ? `https:${url}` : url
+    if (/=[whs]\d+/.test(u)) {
+      u = u.replace(/=[whs]\d+[^&?\s]*/g, '=w800-h800-l90-rj')
+    }
+    return u.replace(/\/s\d+(?:-[^/]+)?\//g, '/s800/')
+  }
+  if (url.includes('ytimg.com/vi')) {
+    return url.replace(/\/(?:default|mqdefault|hqdefault)\.(?:jpg|webp)(?=$|\?)/i, '/sddefault.jpg')
+  }
   return url
 }
 
@@ -311,6 +322,17 @@ export function handleCoverError(
       img.src = proxiedFallback
       return
     }
+  }
+
+  // Yandex fallback: if /1000x1000 isn't available on an older release, retry /400x400
+  if (
+    (step === '0' || step === '1') &&
+    (src.includes('yandex.net/get-') || src.includes('avatars.yandex.net')) &&
+    src.includes('/1000x1000')
+  ) {
+    img.dataset.fbStep = '2'
+    img.src = src.replace('/1000x1000', '/400x400')
+    return
   }
 
   if (

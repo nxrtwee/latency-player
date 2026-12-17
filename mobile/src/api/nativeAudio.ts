@@ -230,6 +230,39 @@ export function onNativeGlobal(event: string, cb: ListenerCallback): () => void 
   }
 }
 
+/**
+ * Resolve a YouTube stream natively on iOS via an ephemeral (cookie-free)
+ * URLSession so leaked web cookies never poison ANDROID_VR / IOS InnerTube calls.
+ */
+export function resolveYtmNativeStream(
+  videoId: string
+): Promise<{ tempUrl?: string; loudnessLufs?: number; error?: string } | null> {
+  if (!hasWKBridge()) return Promise.resolve(null)
+  ensureBridgeWire()
+  const reqId = `ytm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+  return new Promise((resolve) => {
+    let settled = false
+    const unsub = onNativeGlobal('ytmResolveResult', (evt) => {
+      if (settled || evt?.reqId !== reqId) return
+      settled = true
+      clearTimeout(timer)
+      unsub()
+      resolve({
+        tempUrl: typeof evt.tempUrl === 'string' ? evt.tempUrl : undefined,
+        loudnessLufs: typeof evt.loudnessLufs === 'number' ? evt.loudnessLufs : undefined,
+        error: typeof evt.error === 'string' ? evt.error : undefined
+      })
+    })
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      unsub()
+      resolve({ error: 'Native YouTube resolve timed out' })
+    }, 15000)
+    postNativeMessage({ action: 'resolveYtmStream', reqId, videoId })
+  })
+}
+
 export function openNativeAuth(
   provider: 'yandex' | 'soundcloud' | 'spotify',
   onCandidate?: (token: string) => Promise<boolean>

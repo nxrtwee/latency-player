@@ -497,8 +497,10 @@ export function offlineArtForUri(uri: string): string | null {
 }
 
 export function offlineArtFileForUri(uri: string): string | null {
-  const art = offlineArtForUri(uri)
-  return art ? toFileUri(art) : null
+  const entry = findEntryForTrack(uri)
+  if (!entry) return null
+  if (isNativeAudioAvailable() && entry.artPath) return `offline://${entry.artPath}`
+  return entry.artLocal ? toFileUri(entry.artLocal) : null
 }
 
 export function offlineArtForTrack(track: Track): string | null {
@@ -509,7 +511,9 @@ export function offlineArtForTrack(track: Track): string | null {
 }
 
 export function offlineArtFileForTrack(track: Track): string | null {
-  const art = offlineArtForTrack(track)
+  const entry = findEntryForTrack(track)
+  if (isNativeAudioAvailable() && entry?.artPath) return `offline://${entry.artPath}`
+  const art = entry?.artLocal || (track.artwork?.includes('/_capacitor_file_/') ? track.artwork : null)
   return art ? toFileUri(art) : null
 }
 
