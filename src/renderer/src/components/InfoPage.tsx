@@ -1,4 +1,5 @@
 import { usePlayer } from '../store'
+import { isMobileShell, useMobileChrome } from '../mobileChrome'
 import { SoundCloudIcon, YandexIcon, YouTubeMusicIcon, SpotifyIcon } from './Icons'
 import type { InfoService } from '../store'
 
@@ -66,6 +67,8 @@ export function InfoPage(): JSX.Element {
   const setSearchSource = usePlayer((s) => s.setSearchSource)
   const info = INFO[service]
   const { Icon } = info
+
+  useMobileChrome(isMobileShell(), { showBack: true })
 
   function openExplore(): void {
     setSearchSource(service)

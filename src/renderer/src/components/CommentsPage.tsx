@@ -3,6 +3,7 @@ import { usePlayer } from '../store'
 import { useT } from '../i18n'
 import { formatTime } from '../util'
 import { RealSoundCloudIcon, RealYandexMusicIcon, FolderIcon, CommentIcon, SearchIcon, CloseIcon, PlayIcon } from './Icons'
+import { isMobileShell, useMobileChrome } from '../mobileChrome'
 import type { Track } from '@shared/types'
 
 interface ScComment {
@@ -28,7 +29,14 @@ const EXIT_MS = 250
  * "out" class that disappears after EXIT_MS.
  */
 
-export function CommentsPage(): JSX.Element {
+export function CommentsPage({
+  embedded = false,
+  onClose
+}: {
+  embedded?: boolean
+  onClose?: () => void
+} = {}): JSX.Element {
+  useMobileChrome(isMobileShell() && !embedded, { showBack: true })
   const t = useT()
   const queue = usePlayer((s) => s.queue)
   const currentIndex = usePlayer((s) => s.currentIndex)
@@ -134,7 +142,15 @@ export function CommentsPage(): JSX.Element {
 
   if (!track) {
     return (
-      <section className="tracklist">
+      <section className={`tracklist comments-page${embedded ? ' comments-embedded' : ''}`}>
+        {embedded && onClose && (
+          <div className="cm-embed-head">
+            <span className="cm-embed-title">{t('commentsSidebar')}</span>
+            <button className="fsplayer-bg-btn" onClick={onClose} title={t('close')}>
+              <CloseIcon size={18} />
+            </button>
+          </div>
+        )}
         <div className="ph-aurora" />
         <div className="empty">{t('nothingPlaying')}</div>
       </section>
@@ -142,24 +158,40 @@ export function CommentsPage(): JSX.Element {
   }
 
   return (
-    <section className="tracklist comments-page">
+    <section className={`tracklist comments-page${embedded ? ' comments-embedded' : ''}`}>
       <div className="ph-aurora" />
 
-      <header className="ph">
-        <div className="ph-cover">
-          {track.artwork ? <img src={track.artwork} alt="" /> : <span className="ph-cover-glyph">♪</span>}
+      {embedded ? (
+        <div className="cm-embed-head">
+          <div className="cm-embed-meta">
+            <span className="cm-embed-title">{t('commentsSidebar')}</span>
+            <span className="cm-embed-sub">
+              {track.title} · {track.artist || 'Unknown artist'}
+            </span>
+          </div>
+          {onClose && (
+            <button className="fsplayer-bg-btn" onClick={onClose} title={t('close')}>
+              <CloseIcon size={18} />
+            </button>
+          )}
         </div>
-        <div className="ph-info">
-          <span className="ph-label">
-            <source.Icon size={14} />
-            <span>{source.label}</span>
-          </span>
-          <h1 className="ph-title comments-title">{track.title}</h1>
-          <button className="artist-link" style={{ fontSize: 15, color: 'var(--muted)' }} onClick={() => openArtistFromTrack(track)}>
-            {track.artist || 'Unknown artist'}
-          </button>
-        </div>
-      </header>
+      ) : (
+        <header className="ph">
+          <div className="ph-cover">
+            {track.artwork ? <img src={track.artwork} alt="" /> : <span className="ph-cover-glyph">♪</span>}
+          </div>
+          <div className="ph-info">
+            <span className="ph-label">
+              <source.Icon size={14} />
+              <span>{source.label}</span>
+            </span>
+            <h1 className="ph-title comments-title">{track.title}</h1>
+            <button className="artist-link" style={{ fontSize: 15, color: 'var(--muted)' }} onClick={() => openArtistFromTrack(track)}>
+              {track.artist || 'Unknown artist'}
+            </button>
+          </div>
+        </header>
+      )}
 
       {/* Reserved bubble slot for the active comment. The seekable waveform that
           used to live here was removed — it duplicated the two progress bars

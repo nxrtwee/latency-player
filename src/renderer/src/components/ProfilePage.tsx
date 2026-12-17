@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react'
 import type { Track } from '@shared/types'
 import { usePlayer } from '../store'
 import { useT } from '../i18n'
-import { formatTotal } from '../util'
+import { formatTotal, relativeTime } from '../util'
+import { isMobileShell, useMobileChrome } from '../mobileChrome'
 import {
   ActivityIcon,
   ClockIcon,
@@ -69,10 +70,40 @@ export function ProfilePage(): JSX.Element {
     else pickProfileAvatar()
   }
 
+  const phone = isMobileShell()
+  useMobileChrome(phone, { showBack: true })
+
   const stats = useMemo(() => {
     const likeCount = new Set([...likes, ...scLikes].map((tr) => tr.id)).size
     return { likeCount }
   }, [likes, scLikes])
+
+  const activityStats = useMemo(() => {
+    const artistCount = new Map<string, number>()
+    let sc = 0
+    let ym = 0
+    let yt = 0
+    let sp = 0
+    let local = 0
+    for (const tr of recentlyPlayed) {
+      const a = tr.artist || 'Unknown artist'
+      artistCount.set(a, (artistCount.get(a) ?? 0) + 1)
+      if (tr.providerId === 'soundcloud') sc++
+      else if (tr.providerId === 'yandex') ym++
+      else if (tr.providerId === 'youtube') yt++
+      else if (tr.providerId === 'spotify') sp++
+      else local++
+    }
+    let topArtist = '—'
+    let topN = 0
+    for (const [a, n] of artistCount) {
+      if (n > topN) {
+        topN = n
+        topArtist = a
+      }
+    }
+    return { topArtist, sc, ym, yt, sp, local }
+  }, [recentlyPlayed])
 
   const topArtists = useMemo(() => {
     const seen = new Set<string>()
@@ -282,6 +313,61 @@ export function ProfilePage(): JSX.Element {
               </button>
             ))}
           </div>
+        </div>
+      )}
+
+      {phone && (
+        <div className="profile-section profile-activity">
+          <div className="home-h2-row">
+            <h2 className="home-h2">{t('activity')}</h2>
+            {activityStats.topArtist !== '—' && (
+              <span className="profile-top-artist">
+                {t('topArtist')}: <strong>{activityStats.topArtist}</strong>
+              </span>
+            )}
+          </div>
+          <div className="act-split">
+            <span>
+              {t('sourcesLabel')}: <strong>{activityStats.local}</strong> {t('local')} ·{' '}
+              <strong>{activityStats.sc}</strong> SoundCloud ·{' '}
+              <strong>{activityStats.ym}</strong> {t('yandexMusic')} ·{' '}
+              <strong>{activityStats.yt}</strong> YouTube Music
+              {activityStats.sp > 0 && (
+                <>
+                  {' '}
+                  · <strong>{activityStats.sp}</strong> Spotify
+                </>
+              )}
+            </span>
+          </div>
+          {recentlyPlayed.length === 0 ? (
+            <div className="empty">{t('noActivity')}</div>
+          ) : (
+            <div className="act-feed">
+              {recentlyPlayed.slice(0, 15).map((tr, i) => {
+                const now = Date.now()
+                return (
+                  <button
+                    key={`act-${tr.id}-${i}`}
+                    className="feed-item"
+                    onClick={() => playQueue(recentlyPlayed, i)}
+                  >
+                    <div className="feed-thumb">
+                      {tr.artwork ? <img src={tr.artwork} alt="" /> : <span>♫</span>}
+                    </div>
+                    <div className="feed-meta">
+                      <span className="feed-title">
+                        {tr.title}
+                        <span className="feed-verb"> {t('played')}</span>
+                      </span>
+                      <span className="feed-artist">{tr.artist || 'Unknown artist'}</span>
+                    </div>
+                    <span className="feed-time">{relativeTime(tr.playedAt, now)}</span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
         </div>
       )}
     </section>

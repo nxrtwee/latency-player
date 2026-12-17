@@ -21,10 +21,10 @@ import { UnavailableTrackModal } from '@renderer/components/UnavailableTrackModa
 import { BgFraming } from '@renderer/components/BgFraming'
 import { Splash } from '@renderer/components/Splash'
 import { DynamicCoverGlow, useDynamicThemeSync } from '@renderer/components/DynamicCoverGlow'
-import { TopBar } from './shell/TopBar'
-import { Drawer } from './shell/Drawer'
+import { MobileSlotActiveContext } from '@renderer/mobileChrome'
 import { BottomTabs } from './shell/BottomTabs'
 import { PlayerDock } from './shell/PlayerDock'
+import { MobilePageChrome } from './shell/MobilePageChrome'
 import { TokenSheet } from './shell/TokenSheet'
 import { installMediaSession } from './api/mediaSession'
 import { installResolvePrefetch } from './api/resolveCache'
@@ -52,10 +52,10 @@ import { applyUiScale } from './uiScale'
  * Android and by the native audio tap on iOS (mobile/src/api/nativeEq.ts).
  */
 export function MobileApp(): JSX.Element {
-  const [drawerOpen, setDrawerOpen] = useState(false)
   const [splashDone, setSplashDone] = useState(false)
 
   const source = usePlayer((s) => s.source)
+  const libraryFocus = usePlayer((s) => s.libraryFocus)
   const selectedPlaylistId = usePlayer((s) => s.selectedPlaylistId)
   const selectedArtistId = usePlayer((s) => s.selectedArtist?.id)
   const selectedAlbumId = usePlayer((s) => s.selectedAlbum?.id)
@@ -203,17 +203,19 @@ export function MobileApp(): JSX.Element {
   }, [lyricsOpen, customBg, bgKind, showInterfaceBg])
 
   const viewKey =
-    source === 'playlist'
-      ? `pl-${selectedPlaylistId}`
-      : source === 'artist'
-        ? `ar-${selectedArtistId}`
-        : source === 'album'
-          ? `al-${selectedAlbumId}`
-          : source === 'mix'
-            ? `mix-${selectedMixId}`
-            : source === 'info'
-              ? `in-${infoService}`
-              : source
+    source === 'library' && libraryFocus
+      ? `lib-${libraryFocus.kind}-${'provider' in libraryFocus ? (libraryFocus.provider ?? 'all') : 'local'}`
+      : source === 'playlist'
+        ? `pl-${selectedPlaylistId}`
+        : source === 'artist'
+          ? `ar-${selectedArtistId}`
+          : source === 'album'
+            ? `al-${selectedAlbumId}`
+            : source === 'mix'
+              ? `mix-${selectedMixId}`
+              : source === 'info'
+                ? `in-${infoService}`
+                : source
 
   // Classic iOS navigation controller push / pop transitions:
   // State is adjusted synchronously during render when `viewKey` changes so there is
@@ -252,9 +254,7 @@ export function MobileApp(): JSX.Element {
 
   const chromeHidden =
     !splashDone ||
-    drawerOpen ||
     lyricsOpen ||
-    settingsOpen ||
     eqOpen ||
     radioSetupOpen ||
     framingOpen ||
@@ -315,7 +315,9 @@ export function MobileApp(): JSX.Element {
               }
             }}
           >
-            <CustomScroll>{renderPageContent(slot.source)}</CustomScroll>
+            <MobileSlotActiveContext.Provider value={slot.role !== 'leaving'}>
+              <CustomScroll>{renderPageContent(slot.source)}</CustomScroll>
+            </MobileSlotActiveContext.Provider>
           </div>
         )
       })}
@@ -359,7 +361,6 @@ export function MobileApp(): JSX.Element {
 
       <div className="app-body">
         <main className="content">
-          <TopBar onMenu={() => setDrawerOpen(true)} />
           {error && (
             <div className="error-banner" onClick={() => usePlayer.setState({ error: null })}>
               {error}
@@ -370,14 +371,14 @@ export function MobileApp(): JSX.Element {
       </div>
 
       {/* Root-level chrome: `.app > .app-body` is a z-index:1 stacking context,
-          so anything that must paint over the page (capsule 30, tabs 31, drawer
-          38, fullscreen player 40, modals 60) has to be a sibling of it. */}
+          so anything that must paint over the page (capsule 30, tabs 31, page
+          chrome 35, fullscreen player 40, modals 60) has to be a sibling of it. */}
+      <MobilePageChrome chromeHidden={chromeHidden || settingsOpen} />
+      {settingsOpen && <Settings />}
       <PlayerDock chromeHidden={chromeHidden} />
       <BottomTabs chromeHidden={chromeHidden} />
-      <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
 
       {lyricsOpen && <LyricsView />}
-      {settingsOpen && <Settings />}
       {/* After Settings on purpose: it is opened FROM Settings, and with both being
           full-bleed sheets at z-index 60 the later sibling is the one on top. */}
       {eqOpen && <Equalizer />}

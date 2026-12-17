@@ -1,5 +1,6 @@
 import { usePlayer } from '../store'
 import { useT } from '../i18n'
+import { isMobileShell, useMobileChrome } from '../mobileChrome'
 import { PlayIcon, ShuffleIcon, RefreshIcon, YandexMusicIcon } from './Icons'
 
 /**
@@ -30,6 +31,12 @@ export function WavePage(): JSX.Element {
     if (!shuffle) toggleShuffle()
     playMyWave(Math.floor(Math.random() * tracks.length))
   }
+
+  useMobileChrome(isMobileShell(), {
+    showBack: true,
+    shuffleDisabled: !tracks.length,
+    onShuffle: shufflePlay
+  })
 
   return (
     <section className="tracklist wave">

@@ -113,6 +113,7 @@ const dict: Record<string, { en: string; ru: string }> = {
   moreActions: { en: 'More', ru: 'Ещё' },
   addAllToQueue: { en: 'Add all to queue', ru: 'Добавить всё в очередь' },
   addAllToPlaylist: { en: 'Add all to playlist', ru: 'Добавить всё в плейлист' },
+  addToPlaylist: { en: 'Add to playlist', ru: 'Добавить в плейлист' },
   noPlaylistsYet: { en: 'No playlists yet', ru: 'Пока нет плейлистов' },
   newPlaylistPh: { en: 'New playlist…', ru: 'Новый плейлист…' },
   add: { en: 'Add', ru: 'Добавить' },

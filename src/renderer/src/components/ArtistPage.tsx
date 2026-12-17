@@ -1,9 +1,11 @@
 import { usePlayer } from '../store'
 import { useT } from '../i18n'
 import { formatTotal } from '../util'
-import { PlayIcon, ShuffleIcon, ClockIcon, RadioIcon } from './Icons'
+import { PlayIcon, ShuffleIcon, ClockIcon, RadioIcon, DownloadIcon, CheckIcon } from './Icons'
 import { TrackRow } from './TrackRow'
 import { ProviderBadge } from './ProviderBadge'
+import { MobileCollectionHero } from './MobileCollectionHero'
+import { isMobileShell, useMobileChrome } from '../mobileChrome'
 import { handleCoverError, useCachedCoverUrl } from '../cover'
 import type { Album, Artist } from '@shared/types'
 
@@ -98,8 +100,10 @@ export function ArtistPage(): JSX.Element {
   const toggleShuffle = usePlayer((s) => s.toggleShuffle)
   const startArtistRadioById = usePlayer((s) => s.startArtistRadioById)
   const ymAuth = usePlayer((s) => s.ymAuth)
-
-  if (!artist) return <section className="tracklist" />
+  const downloadAll = usePlayer((s) => s.downloadAll)
+  const downloading = usePlayer((s) => s.downloading)
+  const offlineIds = usePlayer((s) => s.offlineIds)
+  const phone = isMobileShell()
 
   function play(index: number): void {
     playQueue(tracks, index)
@@ -109,6 +113,21 @@ export function ArtistPage(): JSX.Element {
     if (!shuffle) toggleShuffle()
     play(Math.floor(Math.random() * tracks.length))
   }
+
+  const dlBusy = tracks.some((tr) => downloading.includes(tr.id))
+  const dlPending = tracks.filter((tr) => tr.providerId !== 'local' && !offlineIds.includes(tr.id))
+  const allSaved = tracks.length > 0 && dlPending.length === 0
+
+  useMobileChrome(phone && Boolean(artist), {
+    showBack: true,
+    onShuffle: artist && tracks.length ? shufflePlay : undefined,
+    shuffleDisabled: !tracks.length,
+    playlistMode: 'menu',
+    playlistDisabled: !tracks.length,
+    listTracks: tracks
+  })
+
+  if (!artist) return <section className="tracklist" />
 
   const totalSec = tracks.reduce((s, t) => s + (t.durationSec ?? 0), 0)
   // SoundCloud reports followers; Yandex/YouTube/Spotify report monthly listeners.
@@ -126,83 +145,133 @@ export function ArtistPage(): JSX.Element {
   // Per-track play counts (SoundCloud and YT Music expose them).
   const hasPlays = tracks.some((tr) => tr.playCount != null)
   const heroAvatarSrc = useCachedCoverUrl(artist.avatar)
+  const metaSubtitle = [
+    statText ? `${statText} ${statLabel}` : null,
+    `${tracks.length} ${t('tracks')}`
+  ]
+    .filter(Boolean)
+    .join(' • ')
 
   return (
-    <section className="tracklist artist">
-      <div className="ph-aurora" />
-
-      <header className="ph artist-head">
-        <div className="artist-avatar">
-          {heroAvatarSrc ? (
-            <img
-              key={artist.avatar}
-              src={heroAvatarSrc}
-              alt=""
-              onError={(e) =>
-                handleCoverError(e, {
-                  kind: 'artist',
-                  name: artist.name,
-                  provider: artist.provider
-                })
-              }
-            />
-          ) : (
-            <span>{artist.name[0] ?? '?'}</span>
-          )}
-        </div>
-        <div className="ph-info">
-          <span className="ph-label">
-            <ProviderBadge provider={artist.provider} size={15} />
-            <span>{t('artist')}</span>
-          </span>
-          <h1 className="ph-title">{artist.name}</h1>
-          <div className="ph-meta">
-            {statText && (
-              <>
-                <span>
-                  {statText} {statLabel}
-                </span>
-                <span className="dot">•</span>
-              </>
-            )}
-            <span>
-              {tracks.length} {t('tracks')}
-            </span>
-            {totalSec > 0 && (
-              <>
-                {/* Marked so the phone can drop it: "3 ч 12 мин" of catalogue is
-                    trivia, and in a 225px column it cost the follower count its
-                    line (portrait.css §9). */}
-                <span className="dot ph-dur">•</span>
-                <span className="ph-dur">{formatTotal(totalSec)}</span>
-              </>
-            )}
-          </div>
-          <div className="ph-actions">
-            <button className="btn-play" onClick={() => play(0)} disabled={!tracks.length}>
-              <PlayIcon size={18} />
-              <span>{t('play')}</span>
-            </button>
-            <button
-              className="btn-round"
-              title="Shuffle"
-              onClick={shufflePlay}
-              disabled={!tracks.length}
-            >
-              <ShuffleIcon size={18} />
-            </button>
-            {((isYm && ymAuth) || isYt) && (
+    <section className={`tracklist artist${phone ? ' mcol-page' : ''}`}>
+      {phone ? (
+        <MobileCollectionHero
+          cover={artist.avatar}
+          eyebrow={
+            <>
+              <ProviderBadge provider={artist.provider} size={14} />
+              <span>{t('artist')}</span>
+            </>
+          }
+          title={artist.name}
+          subtitle={metaSubtitle}
+          badgeIcon={
+            dlBusy ? (
+              <span className="btn-spin" />
+            ) : allSaved ? (
+              <CheckIcon size={19} />
+            ) : (
+              <DownloadIcon size={19} />
+            )
+          }
+          onBadgeClick={() => {
+            if (!dlBusy && !allSaved && tracks.length) downloadAll(tracks)
+          }}
+          extraActions={
+            ((isYm && ymAuth) || isYt) ? (
               <button
-                className="btn-round"
+                type="button"
+                className="lib-pill-btn"
                 title={isYm ? t('waveByArtist') : t('stationFromArtist')}
                 onClick={() => void startArtistRadioById(artist.id, artist.provider, artist.name)}
               >
-                <RadioIcon size={18} />
+                <RadioIcon size={14} />
+                <span>{isYm ? t('waveByArtist') : t('stationFromArtist')}</span>
               </button>
-            )}
-          </div>
-        </div>
-      </header>
+            ) : undefined
+          }
+          onPlay={() => play(0)}
+          playDisabled={!tracks.length}
+          playLabel={t('play')}
+        />
+      ) : (
+        <>
+          <div className="ph-aurora" />
+
+          <header className="ph artist-head">
+            <div className="artist-avatar">
+              {heroAvatarSrc ? (
+                <img
+                  key={artist.avatar}
+                  src={heroAvatarSrc}
+                  alt=""
+                  onError={(e) =>
+                    handleCoverError(e, {
+                      kind: 'artist',
+                      name: artist.name,
+                      provider: artist.provider
+                    })
+                  }
+                />
+              ) : (
+                <span>{artist.name[0] ?? '?'}</span>
+              )}
+            </div>
+            <div className="ph-info">
+              <span className="ph-label">
+                <ProviderBadge provider={artist.provider} size={15} />
+                <span>{t('artist')}</span>
+              </span>
+              <h1 className="ph-title">{artist.name}</h1>
+              <div className="ph-meta">
+                {statText && (
+                  <>
+                    <span>
+                      {statText} {statLabel}
+                    </span>
+                    <span className="dot">•</span>
+                  </>
+                )}
+                <span>
+                  {tracks.length} {t('tracks')}
+                </span>
+                {totalSec > 0 && (
+                  <>
+                    {/* Marked so the phone can drop it: "3 ч 12 мин" of catalogue is
+                        trivia, and in a 225px column it cost the follower count its
+                        line (portrait.css §9). */}
+                    <span className="dot ph-dur">•</span>
+                    <span className="ph-dur">{formatTotal(totalSec)}</span>
+                  </>
+                )}
+              </div>
+              <div className="ph-actions">
+                <button className="btn-play" onClick={() => play(0)} disabled={!tracks.length}>
+                  <PlayIcon size={18} />
+                  <span>{t('play')}</span>
+                </button>
+                <button
+                  className="btn-round"
+                  title="Shuffle"
+                  onClick={shufflePlay}
+                  disabled={!tracks.length}
+                >
+                  <ShuffleIcon size={18} />
+                </button>
+                {((isYm && ymAuth) || isYt) && (
+                  <button
+                    className="btn-round"
+                    title={isYm ? t('waveByArtist') : t('stationFromArtist')}
+                    onClick={() => void startArtistRadioById(artist.id, artist.provider, artist.name)}
+                  >
+                    <RadioIcon size={18} />
+                  </button>
+                )}
+              </div>
+            </div>
+          </header>
+        </>
+      )}
 
       {loading ? (
         <div className="empty">{t('loadingTracks')}</div>

@@ -8,6 +8,8 @@ import { COARSE_POINTER, ROW_H_TOUCH, ROW_H_TOUCH_COMPACT } from '../touch'
 import { TrackRow } from './TrackRow'
 import { ListMenu } from './ListMenu'
 import { ProviderBadge } from './ProviderBadge'
+import { MobileCollectionHero } from './MobileCollectionHero'
+import { isMobileShell, useMobileChrome } from '../mobileChrome'
 import {
   PlayIcon,
   ShuffleIcon,
@@ -394,9 +396,58 @@ export function LibraryPage(): JSX.Element {
     openLibrary(focus)
   }
 
+  const phone = isMobileShell()
+  const focusKind = libraryFocus?.kind
+  const activeProv = libraryFocus
+    ? libraryFocus.kind === 'local'
+      ? 'local'
+      : libraryFocus.provider
+    : undefined
+  const dlBusy = libraryFocus ? folderTracks.some((tr) => downloading.includes(tr.id)) : false
+  const dlPending = libraryFocus
+    ? folderTracks.filter((tr) => tr.providerId !== 'local' && !offlineIds.includes(tr.id))
+    : []
+  const allSaved = Boolean(libraryFocus && folderTracks.length > 0 && dlPending.length === 0)
+  const isPlaylistFolder = focusKind === 'playlists'
+
+  const playFolderFirst = useCallback((): void => {
+    if (focusKind === 'playlists') {
+      const firstNonEmpty = folderPlaylists.find((p) => p.tracks.length > 0)
+      if (firstNonEmpty) playQueue(firstNonEmpty.tracks, 0)
+      return
+    }
+    playFolderAt(0)
+  }, [focusKind, folderPlaylists, playQueue, playFolderAt])
+
+  const shuffleFolder = useCallback((): void => {
+    if (!folderTracks.length) return
+    if (!shuffle) toggleShuffle()
+    playFolderAt(Math.floor(Math.random() * folderTracks.length))
+  }, [folderTracks.length, shuffle, toggleShuffle, playFolderAt])
+
+  useMobileChrome(phone && Boolean(libraryFocus), {
+    showBack: true,
+    onShuffle: !isPlaylistFolder && folderTracks.length ? shuffleFolder : undefined,
+    shuffleDisabled: !folderTracks.length,
+    downloadMode: !isPlaylistFolder ? (focusKind === 'local' ? 'add' : 'download') : null,
+    downloadState: dlBusy ? 'busy' : allSaved ? 'done' : 'idle',
+    downloadDisabled:
+      focusKind === 'local' ? loading : !folderTracks.length || dlBusy || allSaved,
+    onDownload: !isPlaylistFolder
+      ? focusKind === 'local'
+        ? () => void addFolder()
+        : () => downloadAll(folderTracks)
+      : undefined,
+    playlistMode: !isPlaylistFolder ? 'menu' : null,
+    playlistDisabled: !folderTracks.length,
+    listTracks: !isPlaylistFolder ? folderTracks : undefined,
+    filterValue: folderQuery,
+    filterPlaceholder: t('filterTracks'),
+    onFilterChange: setFolderQuery
+  })
+
   // ---- FOLDER DRILL-DOWN VIEW ------------------------------------------------
   if (libraryFocus) {
-    const activeProv = libraryFocus.kind === 'local' ? 'local' : libraryFocus.provider
     const svcInfo = activeProv ? serviceMeta[activeProv] : null
     const folderTitle =
       libraryFocus.kind === 'likes'
@@ -414,11 +465,6 @@ export function LibraryPage(): JSX.Element {
             : t('localFiles')
 
     const totalSec = folderTracks.reduce((sum, tr) => sum + (tr.durationSec ?? 0), 0)
-    const dlBusy = folderTracks.some((tr) => downloading.includes(tr.id))
-    const dlPending = folderTracks.filter(
-      (tr) => tr.providerId !== 'local' && !offlineIds.includes(tr.id)
-    )
-    const allSaved = folderTracks.length > 0 && dlPending.length === 0
 
     const heroIcon =
       libraryFocus.kind === 'likes' ? (
@@ -434,263 +480,334 @@ export function LibraryPage(): JSX.Element {
         ? [undefined, 'yandex', 'youtube', 'soundcloud']
         : [undefined, 'yandex', 'youtube', 'soundcloud', 'spotify', 'local']
 
-    return (
-      <section className="tracklist lib-page">
-        <div
-          className="ph-aurora"
-          style={
-            svcInfo
-              ? {
-                  background: `radial-gradient(80% 70% at 72% -20%, ${svcInfo.color}2b, transparent 62%)`
+    const mobileHeroCover =
+      libraryFocus.kind === 'playlists'
+        ? folderPlaylists.flatMap((p) => p.tracks).find((tr) => tr.artwork)?.artwork ||
+          folderPlaylists.find((p) => p.cover)?.cover
+        : folderTracksBase.find((tr) => tr.artwork)?.artwork
+
+    const mobileSubtitle =
+      libraryFocus.kind === 'playlists'
+        ? `${folderPlaylists.length} ${t('libPlaylistsCount')}`
+        : [
+            `${folderTracks.length} ${t('tracks')}`,
+            totalSec > 0 ? formatTotal(totalSec) : null
+          ]
+            .filter(Boolean)
+            .join(' • ')
+
+    const mobileBadgeIcon = activeProv ? (
+      <ProviderBadge provider={activeProv} size={20} />
+    ) : libraryFocus.kind === 'likes' ? (
+      <FolderHeartGlyph size={18} />
+    ) : libraryFocus.kind === 'playlists' ? (
+      <FolderListGlyph size={18} />
+    ) : (
+      <FolderOfflineGlyph size={18} />
+    )
+
+    const filterPillsNode =
+      libraryFocus.kind !== 'local' ? (
+        <div className="lib-filter-pills">
+          {filterProviders.map((prov) => {
+            const isActive = (activeProv ?? undefined) === prov
+            const count =
+              libraryFocus.kind === 'likes'
+                ? prov
+                  ? likesByProvider[prov].length
+                  : allLikes.length
+                : libraryFocus.kind === 'playlists'
+                  ? prov
+                    ? playlistsByProvider[prov].length
+                    : playlists.length
+                  : prov
+                    ? offlineByProvider[prov].length
+                    : offlineTracks.length
+            return (
+              <button
+                key={prov ?? 'all'}
+                className={`lib-filter-pill ${isActive ? 'active' : ''}`}
+                style={
+                  isActive && prov
+                    ? {
+                        borderColor: `${serviceMeta[prov].color}66`,
+                        background: `${serviceMeta[prov].color}1c`,
+                        color: serviceMeta[prov].color
+                      }
+                    : undefined
                 }
-              : undefined
-          }
-        />
-
-        <div className="lib-breadcrumbs">
-          <button className="lib-crumb-back" onClick={() => openLibrary(null)}>
-            <CrumbBackArrow size={15} />
-            <span>{t('libBackToAll')}</span>
-          </button>
-          {svcInfo && (
-            <>
-              <span className="lib-crumb-sep">/</span>
-              <span className="lib-crumb-svc" style={{ color: svcInfo.color }}>
-                {svcInfo.name}
-              </span>
-            </>
-          )}
-          <span className="lib-crumb-sep">/</span>
-          <span className="lib-crumb-cur">{folderTitle}</span>
+                onClick={() => openFocus({ kind: libraryFocus.kind, provider: prov })}
+              >
+                {prov && <ProviderBadge provider={prov} size={13} />}
+                <span>{prov ? serviceMeta[prov].name : t('libAllServices')}</span>
+                <span className="lib-pill-count">{count}</span>
+              </button>
+            )
+          })}
         </div>
+      ) : null
 
-        <header className="ph lib-folder-ph">
-          <div className="ph-cover lib-folder-cover">
-            {libraryFocus.kind === 'playlists' ? (
-              <MosaicCover
-                tracks={folderPlaylists.flatMap((p) => p.tracks)}
-                fallback={svcInfo ? <svcInfo.Emblem size={68} /> : heroIcon}
-              />
-            ) : (
-              <MosaicCover
-                tracks={folderTracksBase}
-                fallback={svcInfo ? <svcInfo.Emblem size={68} /> : heroIcon}
-              />
-            )}
-          </div>
-
-          <div className="ph-info">
-            <span className="ph-label" style={svcInfo ? { color: svcInfo.color } : undefined}>
-              {activeProv && <ProviderBadge provider={activeProv} size={15} />}
-              <span>{svcInfo ? svcInfo.name : t('library')}</span>
+    const folderExtraActions = (
+      <>
+        {libraryFocus.kind === 'playlists' && (
+          <button
+            className="lib-pill-btn"
+            onClick={() => setCreatingPlFor(activeProv ?? 'all')}
+          >
+            <PlusIcon size={14} />
+            <span>{t('newPlaylist')}</span>
+          </button>
+        )}
+        {libraryFocus.kind === 'likes' && activeProv === 'yandex' && ymAuth && (
+          <button
+            className="lib-pill-btn"
+            onClick={() => runServiceImport('yandex')}
+            disabled={importState.yandex?.busy}
+          >
+            <FolderImportGlyph size={14} />
+            <span>
+              {importState.yandex?.busy
+                ? t('libImporting')
+                : importState.yandex?.msg || t('libImportLikes')}
             </span>
-            <h1 className="ph-title lib-folder-title">{folderTitle}</h1>
-            <div className="ph-meta">
-              {libraryFocus.kind === 'playlists' ? (
-                <span>
-                  {folderPlaylists.length} {t('libPlaylistsCount')}
-                </span>
-              ) : (
+          </button>
+        )}
+        {libraryFocus.kind === 'likes' && activeProv === 'soundcloud' && scAuth && (
+          <button
+            className="lib-pill-btn"
+            onClick={() => runServiceImport('soundcloud')}
+            disabled={importState.soundcloud?.busy}
+          >
+            <FolderImportGlyph size={14} />
+            <span>
+              {importState.soundcloud?.busy
+                ? t('libImporting')
+                : importState.soundcloud?.msg || t('libImportLikes')}
+            </span>
+          </button>
+        )}
+        {libraryFocus.kind === 'likes' && activeProv === 'spotify' && spAuth && (
+          <button
+            className="lib-pill-btn"
+            onClick={() => runServiceImport('spotify')}
+            disabled={importState.spotify?.busy}
+          >
+            <FolderImportGlyph size={14} />
+            <span>
+              {importState.spotify?.busy
+                ? t('libImporting')
+                : importState.spotify?.msg || t('libImportLikes')}
+            </span>
+          </button>
+        )}
+        {libraryFocus.kind === 'local' && (
+          <>
+            <button className="lib-pill-btn" disabled={loading} onClick={() => addFolder()}>
+              <PlusIcon size={14} />
+              <span>{t('addMusicFolder')}</span>
+            </button>
+            <button
+              className="btn-round"
+              title="Rescan"
+              disabled={loading}
+              onClick={() => rescan()}
+            >
+              <RefreshIcon size={16} />
+            </button>
+          </>
+        )}
+      </>
+    )
+
+    return (
+      <section className={`tracklist lib-page${phone ? ' mcol-page' : ''}`}>
+        {phone ? (
+          <MobileCollectionHero
+            cover={mobileHeroCover}
+            accentColor={svcInfo?.color}
+            eyebrow={
+              svcInfo ? (
                 <>
-                  <span>
-                    {folderTracks.length} {t('tracks')}
+                  {activeProv && <ProviderBadge provider={activeProv} size={14} />}
+                  <span>{svcInfo.name}</span>
+                </>
+              ) : undefined
+            }
+            title={folderTitle}
+            subtitle={mobileSubtitle}
+            badgeIcon={mobileBadgeIcon}
+            onPlay={playFolderFirst}
+            playDisabled={
+              libraryFocus.kind === 'playlists'
+                ? !folderPlaylists.some((p) => p.tracks.length > 0)
+                : !folderTracks.length
+            }
+            playLabel={t('play')}
+            extraActions={folderExtraActions}
+            filter={{
+              value: folderQuery,
+              onChange: setFolderQuery,
+              placeholder: t('filterTracks')
+            }}
+          >
+            {filterPillsNode}
+          </MobileCollectionHero>
+        ) : (
+          <>
+            <div
+              className="ph-aurora"
+              style={
+                svcInfo
+                  ? {
+                      background: `radial-gradient(80% 70% at 72% -20%, ${svcInfo.color}2b, transparent 62%)`
+                    }
+                  : undefined
+              }
+            />
+
+            <div className="lib-breadcrumbs">
+              <button className="lib-crumb-back" onClick={() => openLibrary(null)}>
+                <CrumbBackArrow size={15} />
+                <span>{t('libBackToAll')}</span>
+              </button>
+              {svcInfo && (
+                <>
+                  <span className="lib-crumb-sep">/</span>
+                  <span className="lib-crumb-svc" style={{ color: svcInfo.color }}>
+                    {svcInfo.name}
                   </span>
-                  {totalSec > 0 && (
-                    <>
-                      <span className="dot">•</span>
-                      <span>{formatTotal(totalSec)}</span>
-                    </>
-                  )}
                 </>
               )}
+              <span className="lib-crumb-sep">/</span>
+              <span className="lib-crumb-cur">{folderTitle}</span>
             </div>
 
-            <div className="ph-actions">
-              {libraryFocus.kind === 'playlists' ? (
-                <>
-                  <button
-                    className="btn-play"
-                    onClick={() => {
-                      const firstNonEmpty = folderPlaylists.find((p) => p.tracks.length > 0)
-                      if (firstNonEmpty) playQueue(firstNonEmpty.tracks, 0)
-                    }}
-                    disabled={!folderPlaylists.some((p) => p.tracks.length > 0)}
-                  >
-                    <PlayIcon size={18} />
-                    <span>{t('play')}</span>
-                  </button>
-                  <button
-                    className="btn-round"
-                    title={t('newPlaylist')}
-                    onClick={() => setCreatingPlFor(activeProv ?? 'all')}
-                  >
-                    <PlusIcon size={18} />
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    className="btn-play"
-                    onClick={() => playFolderAt(0)}
-                    disabled={!folderTracks.length}
-                  >
-                    <PlayIcon size={18} />
-                    <span>{t('play')}</span>
-                  </button>
-                  <button
-                    className="btn-round"
-                    title="Shuffle"
-                    onClick={() => {
-                      if (!folderTracks.length) return
-                      if (!shuffle) toggleShuffle()
-                      playFolderAt(Math.floor(Math.random() * folderTracks.length))
-                    }}
-                    disabled={!folderTracks.length}
-                  >
-                    <ShuffleIcon size={18} />
-                  </button>
-                  {libraryFocus.kind !== 'local' && (
-                    <button
-                      className={`btn-round ${allSaved ? 'done' : ''}`}
-                      title={
-                        dlBusy
-                          ? t('downloadingAll')
-                          : allSaved
-                            ? t('downloaded')
-                            : t('downloadAll')
-                      }
-                      onClick={() => downloadAll(folderTracks)}
-                      disabled={!folderTracks.length || dlBusy || allSaved}
-                    >
-                      {dlBusy ? (
-                        <span className="btn-spin" />
-                      ) : allSaved ? (
-                        <CheckIcon size={18} />
-                      ) : (
-                        <DownloadIcon size={18} />
+            <header className="ph lib-folder-ph">
+              <div className="ph-cover lib-folder-cover">
+                {libraryFocus.kind === 'playlists' ? (
+                  <MosaicCover
+                    tracks={folderPlaylists.flatMap((p) => p.tracks)}
+                    fallback={svcInfo ? <svcInfo.Emblem size={68} /> : heroIcon}
+                  />
+                ) : (
+                  <MosaicCover
+                    tracks={folderTracksBase}
+                    fallback={svcInfo ? <svcInfo.Emblem size={68} /> : heroIcon}
+                  />
+                )}
+              </div>
+
+              <div className="ph-info">
+                <span className="ph-label" style={svcInfo ? { color: svcInfo.color } : undefined}>
+                  {activeProv && <ProviderBadge provider={activeProv} size={15} />}
+                  <span>{svcInfo ? svcInfo.name : t('library')}</span>
+                </span>
+                <h1 className="ph-title lib-folder-title">{folderTitle}</h1>
+                <div className="ph-meta">
+                  {libraryFocus.kind === 'playlists' ? (
+                    <span>
+                      {folderPlaylists.length} {t('libPlaylistsCount')}
+                    </span>
+                  ) : (
+                    <>
+                      <span>
+                        {folderTracks.length} {t('tracks')}
+                      </span>
+                      {totalSec > 0 && (
+                        <>
+                          <span className="dot">•</span>
+                          <span>{formatTotal(totalSec)}</span>
+                        </>
                       )}
-                    </button>
+                    </>
                   )}
-                  <ListMenu tracks={folderTracks} />
-                  {libraryFocus.kind === 'likes' && activeProv === 'yandex' && ymAuth && (
-                    <button
-                      className="lib-pill-btn"
-                      onClick={() => runServiceImport('yandex')}
-                      disabled={importState.yandex?.busy}
-                    >
-                      <FolderImportGlyph size={14} />
-                      <span>
-                        {importState.yandex?.busy
-                          ? t('libImporting')
-                          : importState.yandex?.msg || t('libImportLikes')}
-                      </span>
-                    </button>
-                  )}
-                  {libraryFocus.kind === 'likes' && activeProv === 'soundcloud' && scAuth && (
-                    <button
-                      className="lib-pill-btn"
-                      onClick={() => runServiceImport('soundcloud')}
-                      disabled={importState.soundcloud?.busy}
-                    >
-                      <FolderImportGlyph size={14} />
-                      <span>
-                        {importState.soundcloud?.busy
-                          ? t('libImporting')
-                          : importState.soundcloud?.msg || t('libImportLikes')}
-                      </span>
-                    </button>
-                  )}
-                  {libraryFocus.kind === 'likes' && activeProv === 'spotify' && spAuth && (
-                    <button
-                      className="lib-pill-btn"
-                      onClick={() => runServiceImport('spotify')}
-                      disabled={importState.spotify?.busy}
-                    >
-                      <FolderImportGlyph size={14} />
-                      <span>
-                        {importState.spotify?.busy
-                          ? t('libImporting')
-                          : importState.spotify?.msg || t('libImportLikes')}
-                      </span>
-                    </button>
-                  )}
-                  {libraryFocus.kind === 'local' && (
+                </div>
+
+                <div className="ph-actions">
+                  {libraryFocus.kind === 'playlists' ? (
                     <>
                       <button
-                        className="lib-pill-btn"
-                        disabled={loading}
-                        onClick={() => addFolder()}
+                        className="btn-play"
+                        onClick={() => {
+                          const firstNonEmpty = folderPlaylists.find((p) => p.tracks.length > 0)
+                          if (firstNonEmpty) playQueue(firstNonEmpty.tracks, 0)
+                        }}
+                        disabled={!folderPlaylists.some((p) => p.tracks.length > 0)}
                       >
-                        <PlusIcon size={14} />
-                        <span>{t('addMusicFolder')}</span>
+                        <PlayIcon size={18} />
+                        <span>{t('play')}</span>
                       </button>
                       <button
                         className="btn-round"
-                        title="Rescan"
-                        disabled={loading}
-                        onClick={() => rescan()}
+                        title={t('newPlaylist')}
+                        onClick={() => setCreatingPlFor(activeProv ?? 'all')}
                       >
-                        <RefreshIcon size={16} />
+                        <PlusIcon size={18} />
                       </button>
                     </>
+                  ) : (
+                    <>
+                      <button
+                        className="btn-play"
+                        onClick={() => playFolderAt(0)}
+                        disabled={!folderTracks.length}
+                      >
+                        <PlayIcon size={18} />
+                        <span>{t('play')}</span>
+                      </button>
+                      <button
+                        className="btn-round"
+                        title="Shuffle"
+                        onClick={shuffleFolder}
+                        disabled={!folderTracks.length}
+                      >
+                        <ShuffleIcon size={18} />
+                      </button>
+                      {libraryFocus.kind !== 'local' && (
+                        <button
+                          className={`btn-round ${allSaved ? 'done' : ''}`}
+                          title={
+                            dlBusy
+                              ? t('downloadingAll')
+                              : allSaved
+                                ? t('downloaded')
+                                : t('downloadAll')
+                          }
+                          onClick={() => downloadAll(folderTracks)}
+                          disabled={!folderTracks.length || dlBusy || allSaved}
+                        >
+                          {dlBusy ? (
+                            <span className="btn-spin" />
+                          ) : allSaved ? (
+                            <CheckIcon size={18} />
+                          ) : (
+                            <DownloadIcon size={18} />
+                          )}
+                        </button>
+                      )}
+                      <ListMenu tracks={folderTracks} />
+                      {folderExtraActions}
+                    </>
                   )}
-                </>
-              )}
+                </div>
+              </div>
+            </header>
+
+            {filterPillsNode}
+
+            <div className="tl-toolbar">
+              <div className="search-box">
+                <SearchIcon size={16} />
+                <input
+                  className="search"
+                  placeholder={t('filterTracks')}
+                  value={folderQuery}
+                  onChange={(e) => setFolderQuery(e.target.value)}
+                />
+              </div>
             </div>
-          </div>
-        </header>
-
-        {libraryFocus.kind !== 'local' && (
-          <div className="lib-filter-pills">
-            {filterProviders.map((prov) => {
-              const isActive = (activeProv ?? undefined) === prov
-              const count =
-                libraryFocus.kind === 'likes'
-                  ? prov
-                    ? likesByProvider[prov].length
-                    : allLikes.length
-                  : libraryFocus.kind === 'playlists'
-                    ? prov
-                      ? playlistsByProvider[prov].length
-                      : playlists.length
-                    : prov
-                      ? offlineByProvider[prov].length
-                      : offlineTracks.length
-              return (
-                <button
-                  key={prov ?? 'all'}
-                  className={`lib-filter-pill ${isActive ? 'active' : ''}`}
-                  style={
-                    isActive && prov
-                      ? {
-                          borderColor: `${serviceMeta[prov].color}66`,
-                          background: `${serviceMeta[prov].color}1c`,
-                          color: serviceMeta[prov].color
-                        }
-                      : undefined
-                  }
-                  onClick={() => openFocus({ kind: libraryFocus.kind, provider: prov })}
-                >
-                  {prov && <ProviderBadge provider={prov} size={13} />}
-                  <span>{prov ? serviceMeta[prov].name : t('libAllServices')}</span>
-                  <span className="lib-pill-count">{count}</span>
-                </button>
-              )
-            })}
-          </div>
+          </>
         )}
-
-        <div className="tl-toolbar">
-          <div className="search-box">
-            <SearchIcon size={16} />
-            <input
-              className="search"
-              placeholder={t('filterTracks')}
-              value={folderQuery}
-              onChange={(e) => setFolderQuery(e.target.value)}
-            />
-          </div>
-        </div>
 
         {creatingPlFor && (
           <div className="lib-inline-create">

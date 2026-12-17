@@ -2,6 +2,7 @@ import { useId, useMemo } from 'react'
 import { usePlayer } from '@renderer/store'
 import { useT } from '@renderer/i18n'
 import { handleCoverError } from '@renderer/cover'
+import { Logo } from '@renderer/components/Logo'
 import {
   HeartIcon,
   PlayIcon,
@@ -13,6 +14,20 @@ import {
   YouTubeMusicIcon,
   RefreshIcon
 } from '@renderer/components/Icons'
+
+function UserAvatarFallbackIcon(): JSX.Element {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <circle cx="10" cy="6.6" r="3.3" stroke="currentColor" strokeWidth="1.65" />
+      <path
+        d="M3.6 17c0-3.3 2.9-5.2 6.4-5.2s6.4 1.9 6.4 5.2"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
 
 /** Bespoke harmonic wave pulse icon for the Personal Wave card header. */
 function WavePulseMark({ size = 24 }: { size?: number }): JSX.Element {
@@ -76,6 +91,11 @@ export function MobileHomePage(): JSX.Element {
   const setMixSource = usePlayer((s) => s.setMixSource)
   const connectSoundCloud = usePlayer((s) => s.connectSoundCloud)
   const scConnecting = usePlayer((s) => s.scConnecting)
+  const profileAvatar = usePlayer((s) => s.profileAvatar)
+  const avPosX = usePlayer((s) => s.avPosX)
+  const avPosY = usePlayer((s) => s.avPosY)
+  const avZoom = usePlayer((s) => s.avZoom)
+  const homeAvatar = profileAvatar || scAuth?.avatar
 
   const mixes = usePlayer((s) => s.mixes)
   const mixesLoading = usePlayer((s) => s.mixesLoading)
@@ -137,6 +157,35 @@ export function MobileHomePage(): JSX.Element {
     <section className="tracklist home mh-home">
       {/* Ambient top-screen flowing accent aura */}
       <div className="mh-ambient" aria-hidden />
+
+      {/* Brand watermark + profile avatar header (replaces old top bar) */}
+      <header className="mh-top-header">
+        <div className="mh-brand">
+          <Logo size={26} />
+          <span className="mh-brand-name">Latency</span>
+        </div>
+        <button
+          type="button"
+          className="mh-avatar-btn"
+          onClick={() => setSource('profile')}
+          aria-label={t('profile')}
+          title={t('profile')}
+        >
+          {homeAvatar ? (
+            <img
+              src={homeAvatar}
+              alt=""
+              style={{
+                objectPosition: `${avPosX}% ${avPosY}%`,
+                transformOrigin: `${avPosX}% ${avPosY}%`,
+                transform: `scale(${avZoom})`
+              }}
+            />
+          ) : (
+            <UserAvatarFallbackIcon />
+          )}
+        </button>
+      </header>
 
       {/* 1. Personal Wave Hero Card with motion-design layered ribbons & glowing sine wave */}
       <div

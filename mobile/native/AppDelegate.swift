@@ -1574,6 +1574,8 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
     private var likeHandler: NSObjectProtocol?
     private var capsuleTabBar: NativeCapsuleTabBar?
     private var miniPlayerCapsule: NativeMiniPlayerCapsule?
+    private var pageChrome: NativePageChrome?
+    private var filterGlassBar: NativeFilterGlassBar?
     private var ytmWebPlayer: NativeYtmWebPlayer?
     private lazy var ephemeralYtmSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -1629,6 +1631,51 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
         mini.installConstraints(in: host)
         miniPlayerCapsule = mini
         return mini
+    }
+
+    private func ensurePageChrome() -> NativePageChrome? {
+        if let chrome = pageChrome { return chrome }
+        guard let wv = webView, let host = wv.superview ?? AppDelegate.shared?.window?.rootViewController?.view else {
+            return nil
+        }
+        let chrome = NativePageChrome()
+        chrome.isHidden = true
+        chrome.alpha = 0
+        chrome.onAction = { [weak self] act in
+            self?.sendEvent("pageChromeAction", data: ["act": act])
+        }
+        if let mini = miniPlayerCapsule {
+            host.insertSubview(chrome, belowSubview: mini)
+        } else if let tab = capsuleTabBar {
+            host.insertSubview(chrome, belowSubview: tab)
+        } else {
+            host.addSubview(chrome)
+        }
+        chrome.installConstraints(in: host)
+        pageChrome = chrome
+        return chrome
+    }
+
+    private func ensureFilterGlassBar() -> NativeFilterGlassBar? {
+        if let bar = filterGlassBar { return bar }
+        guard let wv = webView, let host = wv.superview ?? AppDelegate.shared?.window?.rootViewController?.view else {
+            return nil
+        }
+        let bar = NativeFilterGlassBar()
+        bar.isHidden = true
+        bar.alpha = 0
+        bar.onTextChanged = { [weak self] text in
+            self?.sendEvent("filterTextChanged", data: ["text": text])
+        }
+        if let chrome = pageChrome {
+            host.insertSubview(bar, belowSubview: chrome)
+        } else if let mini = miniPlayerCapsule {
+            host.insertSubview(bar, belowSubview: mini)
+        } else {
+            host.addSubview(bar)
+        }
+        filterGlassBar = bar
+        return bar
     }
 
     private func player(for id: String) -> NativePlayer {
@@ -1829,6 +1876,52 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
                     progress: progress,
                     accentHex: accentHex,
                     emptyLabel: emptyLabel,
+                    frame: frameDict
+                )
+            }
+        case "setPageChromeState":
+            let visible = body["visible"] as? Bool ?? false
+            let showBack = body["showBack"] as? Bool ?? false
+            let showShuffle = body["showShuffle"] as? Bool ?? false
+            let shuffleDisabled = body["shuffleDisabled"] as? Bool ?? false
+            let downloadMode = body["downloadMode"] as? String ?? "none"
+            let downloadState = body["downloadState"] as? String ?? "idle"
+            let downloadDisabled = body["downloadDisabled"] as? Bool ?? false
+            let playlistMode = body["playlistMode"] as? String ?? "none"
+            let playlistSaved = body["playlistSaved"] as? Bool ?? false
+            let playlistBusy = body["playlistBusy"] as? Bool ?? false
+            let playlistDisabled = body["playlistDisabled"] as? Bool ?? false
+            let accentHex = body["accentHex"] as? String ?? "#ff2e54"
+            DispatchQueue.main.async { [weak self] in
+                guard let chrome = self?.ensurePageChrome() else { return }
+                chrome.applyState(
+                    visible: visible,
+                    showBack: showBack,
+                    showShuffle: showShuffle,
+                    shuffleDisabled: shuffleDisabled,
+                    downloadMode: downloadMode,
+                    downloadState: downloadState,
+                    downloadDisabled: downloadDisabled,
+                    playlistMode: playlistMode,
+                    playlistSaved: playlistSaved,
+                    playlistBusy: playlistBusy,
+                    playlistDisabled: playlistDisabled,
+                    accentHex: accentHex
+                )
+            }
+        case "setFilterBarState":
+            let visible = body["visible"] as? Bool ?? false
+            let value = body["value"] as? String ?? ""
+            let placeholder = body["placeholder"] as? String ?? ""
+            let alphaVal = (body["alpha"] as? NSNumber)?.doubleValue ?? 1.0
+            let frameDict = body["frame"] as? [String: Any]
+            DispatchQueue.main.async { [weak self] in
+                guard let bar = self?.ensureFilterGlassBar() else { return }
+                bar.applyState(
+                    visible: visible,
+                    value: value,
+                    placeholder: placeholder,
+                    alpha: alphaVal,
                     frame: frameDict
                 )
             }
@@ -3836,6 +3929,537 @@ private final class CapsuleTabItemView: UIControl {
             self.titleLabel.textColor = color
         }
         iconView.tintColor = color
+    }
+}
+
+// MARK: - NativePageChrome (iOS 26+ Liquid Glass floating Back + Shuffle/Download/Playlist capsule)
+
+final class NativePageChrome: UIView {
+    var onAction: ((String) -> Void)?
+
+    private let backWrap = UIView()
+    private let backBtn = UIButton(type: .system)
+    private let actionsWrap = UIView()
+    private let actionsStack = UIStackView()
+    private let shuffleBtn = UIButton(type: .system)
+    private let downloadBtn = UIButton(type: .system)
+    private let downloadSpinner = UIActivityIndicatorView(style: .medium)
+    private let dividerView = UIView()
+    private let playlistBtn = UIButton(type: .system)
+
+    private var accentColor: UIColor = UIColor(red: 1.0, green: 0.18, blue: 0.33, alpha: 1.0)
+    private var chromeVisible = false
+    private var topConstraint: NSLayoutConstraint?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setupView()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupView()
+    }
+
+    func installConstraints(in host: UIView) {
+        translatesAutoresizingMaskIntoConstraints = false
+        let topAnchorRef = host.safeAreaLayoutGuide.topAnchor
+        topConstraint = topAnchor.constraint(equalTo: topAnchorRef, constant: 6)
+        NSLayoutConstraint.activate([
+            topConstraint!,
+            leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 13),
+            trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -13),
+            heightAnchor.constraint(equalToConstant: 44)
+        ])
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, alpha > 0.05 else { return nil }
+        let hit = super.hitTest(point, with: event)
+        if hit === self { return nil }
+        return hit
+    }
+
+    private func makeGlassContainer(in target: UIView) {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let glass = UIGlassEffect(style: .regular)
+            glass.isInteractive = true
+            glass.tintColor = UIColor(red: 0.08, green: 0.07, blue: 0.14, alpha: 0.36)
+            let ev = UIVisualEffectView(effect: glass)
+            ev.translatesAutoresizingMaskIntoConstraints = false
+            ev.cornerConfiguration = .capsule()
+            target.cornerConfiguration = .capsule()
+            target.addSubview(ev)
+            NSLayoutConstraint.activate([
+                ev.topAnchor.constraint(equalTo: target.topAnchor),
+                ev.bottomAnchor.constraint(equalTo: target.bottomAnchor),
+                ev.leadingAnchor.constraint(equalTo: target.leadingAnchor),
+                ev.trailingAnchor.constraint(equalTo: target.trailingAnchor)
+            ])
+            return
+        }
+        #endif
+        target.layer.masksToBounds = true
+        target.layer.cornerRadius = 21
+        target.layer.borderWidth = 1
+        target.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
+        let blur = UIBlurEffect(style: .systemUltraThinMaterialDark)
+        let ev = UIVisualEffectView(effect: blur)
+        ev.translatesAutoresizingMaskIntoConstraints = false
+        ev.contentView.backgroundColor = UIColor(red: 0.06, green: 0.05, blue: 0.11, alpha: 0.5)
+        target.addSubview(ev)
+        NSLayoutConstraint.activate([
+            ev.topAnchor.constraint(equalTo: target.topAnchor),
+            ev.bottomAnchor.constraint(equalTo: target.bottomAnchor),
+            ev.leadingAnchor.constraint(equalTo: target.leadingAnchor),
+            ev.trailingAnchor.constraint(equalTo: target.trailingAnchor)
+        ])
+    }
+
+    private func setupView() {
+        backgroundColor = .clear
+
+        backWrap.translatesAutoresizingMaskIntoConstraints = false
+        backWrap.backgroundColor = .clear
+        addSubview(backWrap)
+        makeGlassContainer(in: backWrap)
+
+        backBtn.translatesAutoresizingMaskIntoConstraints = false
+        backBtn.tintColor = .white
+        backBtn.setImage(Self.makeChevronBackImage(), for: .normal)
+        backBtn.addTarget(self, action: #selector(onBackTap), for: .touchUpInside)
+        backWrap.addSubview(backBtn)
+
+        actionsWrap.translatesAutoresizingMaskIntoConstraints = false
+        actionsWrap.backgroundColor = .clear
+        addSubview(actionsWrap)
+        makeGlassContainer(in: actionsWrap)
+
+        actionsStack.translatesAutoresizingMaskIntoConstraints = false
+        actionsStack.axis = .horizontal
+        actionsStack.alignment = .center
+        actionsStack.spacing = 2
+        actionsWrap.addSubview(actionsStack)
+
+        shuffleBtn.translatesAutoresizingMaskIntoConstraints = false
+        shuffleBtn.tintColor = .white
+        shuffleBtn.setImage(Self.makeShuffleImage(), for: .normal)
+        shuffleBtn.addTarget(self, action: #selector(onShuffleTap), for: .touchUpInside)
+
+        downloadBtn.translatesAutoresizingMaskIntoConstraints = false
+        downloadBtn.tintColor = .white
+        downloadBtn.setImage(Self.makeDownloadImage(mode: "download", done: false), for: .normal)
+        downloadBtn.addTarget(self, action: #selector(onDownloadTap), for: .touchUpInside)
+
+        downloadSpinner.translatesAutoresizingMaskIntoConstraints = false
+        downloadSpinner.color = .white
+        downloadSpinner.hidesWhenStopped = true
+        downloadBtn.addSubview(downloadSpinner)
+
+        dividerView.translatesAutoresizingMaskIntoConstraints = false
+        dividerView.backgroundColor = UIColor.white.withAlphaComponent(0.18)
+
+        playlistBtn.translatesAutoresizingMaskIntoConstraints = false
+        playlistBtn.tintColor = .white
+        playlistBtn.setImage(Self.makePlaylistAddImage(mode: "menu", saved: false), for: .normal)
+        playlistBtn.addTarget(self, action: #selector(onPlaylistTap), for: .touchUpInside)
+
+        actionsStack.addArrangedSubview(shuffleBtn)
+        actionsStack.addArrangedSubview(downloadBtn)
+        actionsStack.addArrangedSubview(dividerView)
+        actionsStack.addArrangedSubview(playlistBtn)
+
+        NSLayoutConstraint.activate([
+            backWrap.leadingAnchor.constraint(equalTo: leadingAnchor),
+            backWrap.centerYAnchor.constraint(equalTo: centerYAnchor),
+            backWrap.widthAnchor.constraint(equalToConstant: 42),
+            backWrap.heightAnchor.constraint(equalToConstant: 42),
+
+            backBtn.topAnchor.constraint(equalTo: backWrap.topAnchor),
+            backBtn.bottomAnchor.constraint(equalTo: backWrap.bottomAnchor),
+            backBtn.leadingAnchor.constraint(equalTo: backWrap.leadingAnchor),
+            backBtn.trailingAnchor.constraint(equalTo: backWrap.trailingAnchor),
+
+            actionsWrap.trailingAnchor.constraint(equalTo: trailingAnchor),
+            actionsWrap.centerYAnchor.constraint(equalTo: centerYAnchor),
+            actionsWrap.heightAnchor.constraint(equalToConstant: 42),
+
+            actionsStack.topAnchor.constraint(equalTo: actionsWrap.topAnchor),
+            actionsStack.bottomAnchor.constraint(equalTo: actionsWrap.bottomAnchor),
+            actionsStack.leadingAnchor.constraint(equalTo: actionsWrap.leadingAnchor, constant: 6),
+            actionsStack.trailingAnchor.constraint(equalTo: actionsWrap.trailingAnchor, constant: -6),
+
+            shuffleBtn.widthAnchor.constraint(equalToConstant: 38),
+            shuffleBtn.heightAnchor.constraint(equalToConstant: 42),
+            downloadBtn.widthAnchor.constraint(equalToConstant: 38),
+            downloadBtn.heightAnchor.constraint(equalToConstant: 42),
+            downloadSpinner.centerXAnchor.constraint(equalTo: downloadBtn.centerXAnchor),
+            downloadSpinner.centerYAnchor.constraint(equalTo: downloadBtn.centerYAnchor),
+            dividerView.widthAnchor.constraint(equalToConstant: 1),
+            dividerView.heightAnchor.constraint(equalToConstant: 18),
+            playlistBtn.widthAnchor.constraint(equalToConstant: 38),
+            playlistBtn.heightAnchor.constraint(equalToConstant: 42)
+        ])
+    }
+
+    func applyState(
+        visible: Bool,
+        showBack: Bool,
+        showShuffle: Bool,
+        shuffleDisabled: Bool,
+        downloadMode: String,
+        downloadState: String,
+        downloadDisabled: Bool,
+        playlistMode: String,
+        playlistSaved: Bool,
+        playlistBusy: Bool,
+        playlistDisabled: Bool,
+        accentHex: String
+    ) {
+        if let parsed = NativeCapsuleTabBar.color(fromHex: accentHex) {
+            accentColor = parsed
+        }
+        backWrap.isHidden = !showBack
+
+        shuffleBtn.isHidden = !showShuffle
+        shuffleBtn.isEnabled = !shuffleDisabled
+        shuffleBtn.alpha = shuffleDisabled ? 0.38 : 1.0
+
+        let hasDownload = (downloadMode == "download" || downloadMode == "add")
+        downloadBtn.isHidden = !hasDownload
+        downloadBtn.isEnabled = !downloadDisabled
+        downloadBtn.alpha = downloadDisabled ? 0.38 : 1.0
+        if downloadState == "busy" {
+            downloadBtn.setImage(nil, for: .normal)
+            downloadSpinner.startAnimating()
+        } else {
+            downloadSpinner.stopAnimating()
+            let done = (downloadState == "done")
+            downloadBtn.setImage(Self.makeDownloadImage(mode: downloadMode, done: done), for: .normal)
+            downloadBtn.tintColor = done ? accentColor : .white
+        }
+
+        let hasPlaylist = (playlistMode == "menu" || playlistMode == "save")
+        playlistBtn.isHidden = !hasPlaylist
+        playlistBtn.isEnabled = !playlistDisabled && !playlistBusy
+        playlistBtn.alpha = (playlistDisabled || playlistBusy) ? 0.38 : 1.0
+        playlistBtn.setImage(Self.makePlaylistAddImage(mode: playlistMode, saved: playlistSaved), for: .normal)
+        playlistBtn.tintColor = playlistSaved ? accentColor : .white
+
+        let hasLeftActions = showShuffle || hasDownload
+        dividerView.isHidden = !(hasLeftActions && hasPlaylist)
+        actionsWrap.isHidden = !(hasLeftActions || hasPlaylist)
+
+        let shouldShow = visible && (showBack || !actionsWrap.isHidden)
+        if shouldShow != chromeVisible {
+            chromeVisible = shouldShow
+            if shouldShow {
+                isHidden = false
+                UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                    self.alpha = 1
+                }
+            } else {
+                UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseIn]) {
+                    self.alpha = 0
+                } completion: { finished in
+                    if finished && !self.chromeVisible {
+                        self.isHidden = true
+                    }
+                }
+            }
+        }
+    }
+
+    @objc private func onBackTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onAction?("back")
+    }
+    @objc private func onShuffleTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onAction?("shuffle")
+    }
+    @objc private func onDownloadTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onAction?("download")
+    }
+    @objc private func onPlaylistTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onAction?("playlist")
+    }
+
+    private static func makeChevronBackImage() -> UIImage {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+            UIColor.white.setStroke()
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 13.0, y: 4.5))
+            p.addLine(to: CGPoint(x: 7.0, y: 10.0))
+            p.addLine(to: CGPoint(x: 13.0, y: 15.5))
+            p.lineWidth = 2.0
+            p.lineCapStyle = .round
+            p.lineJoinStyle = .round
+            p.stroke()
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
+    private static func makeShuffleImage() -> UIImage {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+            UIColor.white.setStroke()
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 13.8, y: 4.5))
+            p.addLine(to: CGPoint(x: 17.0, y: 4.5))
+            p.addLine(to: CGPoint(x: 17.0, y: 7.7))
+            p.move(to: CGPoint(x: 3.2, y: 15.5))
+            p.addLine(to: CGPoint(x: 17.0, y: 4.5))
+            p.move(to: CGPoint(x: 13.8, y: 15.5))
+            p.addLine(to: CGPoint(x: 17.0, y: 15.5))
+            p.addLine(to: CGPoint(x: 17.0, y: 12.3))
+            p.move(to: CGPoint(x: 11.5, y: 11.2))
+            p.addLine(to: CGPoint(x: 17.0, y: 15.5))
+            p.move(to: CGPoint(x: 3.2, y: 4.5))
+            p.addLine(to: CGPoint(x: 8.2, y: 8.5))
+            p.lineWidth = 1.75
+            p.lineCapStyle = .round
+            p.lineJoinStyle = .round
+            p.stroke()
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
+    private static func makeDownloadImage(mode: String, done: Bool) -> UIImage {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+            UIColor.white.setStroke()
+            let p = UIBezierPath()
+            if done {
+                p.move(to: CGPoint(x: 4.2, y: 10.4))
+                p.addLine(to: CGPoint(x: 8.2, y: 14.4))
+                p.addLine(to: CGPoint(x: 16.0, y: 6.2))
+            } else if mode == "add" {
+                p.move(to: CGPoint(x: 10.0, y: 4.2))
+                p.addLine(to: CGPoint(x: 10.0, y: 15.8))
+                p.move(to: CGPoint(x: 4.2, y: 10.0))
+                p.addLine(to: CGPoint(x: 15.8, y: 10.0))
+            } else {
+                p.move(to: CGPoint(x: 10.0, y: 3.5))
+                p.addLine(to: CGPoint(x: 10.0, y: 12.5))
+                p.move(to: CGPoint(x: 6.2, y: 9.0))
+                p.addLine(to: CGPoint(x: 10.0, y: 12.8))
+                p.addLine(to: CGPoint(x: 13.8, y: 9.0))
+                p.move(to: CGPoint(x: 4.0, y: 16.0))
+                p.addLine(to: CGPoint(x: 16.0, y: 16.0))
+            }
+            p.lineWidth = 1.8
+            p.lineCapStyle = .round
+            p.lineJoinStyle = .round
+            p.stroke()
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
+    private static func makePlaylistAddImage(mode: String, saved: Bool) -> UIImage {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+            UIColor.white.setStroke()
+            let p = UIBezierPath()
+            if saved {
+                p.move(to: CGPoint(x: 4.2, y: 10.4))
+                p.addLine(to: CGPoint(x: 8.2, y: 14.4))
+                p.addLine(to: CGPoint(x: 16.0, y: 6.2))
+            } else if mode == "save" {
+                p.move(to: CGPoint(x: 10.0, y: 4.2))
+                p.addLine(to: CGPoint(x: 10.0, y: 15.8))
+                p.move(to: CGPoint(x: 4.2, y: 10.0))
+                p.addLine(to: CGPoint(x: 15.8, y: 10.0))
+            } else {
+                p.move(to: CGPoint(x: 3.5, y: 5.5))
+                p.addLine(to: CGPoint(x: 14.0, y: 5.5))
+                p.move(to: CGPoint(x: 3.5, y: 10.0))
+                p.addLine(to: CGPoint(x: 14.0, y: 10.0))
+                p.move(to: CGPoint(x: 3.5, y: 14.5))
+                p.addLine(to: CGPoint(x: 9.5, y: 14.5))
+                p.move(to: CGPoint(x: 14.2, y: 11.8))
+                p.addLine(to: CGPoint(x: 14.2, y: 17.2))
+                p.move(to: CGPoint(x: 11.5, y: 14.5))
+                p.addLine(to: CGPoint(x: 16.9, y: 14.5))
+            }
+            p.lineWidth = 1.75
+            p.lineCapStyle = .round
+            p.lineJoinStyle = .round
+            p.stroke()
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+}
+
+// MARK: - NativeFilterGlassBar (iOS 26+ Liquid Glass track filter field)
+
+final class NativeFilterGlassBar: UIView, UITextFieldDelegate {
+    var onTextChanged: ((String) -> Void)?
+
+    private let glassWrap = UIView()
+    private let iconView = UIImageView()
+    private let textField = UITextField()
+    private var barVisible = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setupView()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupView()
+    }
+
+    private func setupView() {
+        backgroundColor = .clear
+        glassWrap.translatesAutoresizingMaskIntoConstraints = false
+        glassWrap.backgroundColor = .clear
+        addSubview(glassWrap)
+
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let glass = UIGlassEffect(style: .regular)
+            glass.isInteractive = true
+            glass.tintColor = UIColor(red: 0.08, green: 0.07, blue: 0.14, alpha: 0.36)
+            let ev = UIVisualEffectView(effect: glass)
+            ev.translatesAutoresizingMaskIntoConstraints = false
+            ev.cornerConfiguration = .capsule()
+            glassWrap.cornerConfiguration = .capsule()
+            glassWrap.addSubview(ev)
+            NSLayoutConstraint.activate([
+                ev.topAnchor.constraint(equalTo: glassWrap.topAnchor),
+                ev.bottomAnchor.constraint(equalTo: glassWrap.bottomAnchor),
+                ev.leadingAnchor.constraint(equalTo: glassWrap.leadingAnchor),
+                ev.trailingAnchor.constraint(equalTo: glassWrap.trailingAnchor)
+            ])
+        } else {
+            setupLegacyGlass()
+        }
+        #else
+        setupLegacyGlass()
+        #endif
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.image = Self.makeSearchImage()
+        iconView.tintColor = UIColor.white.withAlphaComponent(0.68)
+        iconView.contentMode = .scaleAspectFit
+        glassWrap.addSubview(iconView)
+
+        textField.translatesAutoresizingMaskIntoConstraints = false
+        textField.font = UIFont.systemFont(ofSize: 15, weight: .regular)
+        textField.textColor = .white
+        textField.tintColor = .white
+        textField.clearButtonMode = .whileEditing
+        textField.returnKeyType = .search
+        textField.autocorrectionType = .no
+        textField.autocapitalizationType = .none
+        textField.delegate = self
+        textField.addTarget(self, action: #selector(onEditingChanged), for: .editingChanged)
+        glassWrap.addSubview(textField)
+
+        NSLayoutConstraint.activate([
+            glassWrap.topAnchor.constraint(equalTo: topAnchor),
+            glassWrap.bottomAnchor.constraint(equalTo: bottomAnchor),
+            glassWrap.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glassWrap.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+            iconView.leadingAnchor.constraint(equalTo: glassWrap.leadingAnchor, constant: 15),
+            iconView.centerYAnchor.constraint(equalTo: glassWrap.centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 17),
+            iconView.heightAnchor.constraint(equalToConstant: 17),
+
+            textField.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 10),
+            textField.trailingAnchor.constraint(equalTo: glassWrap.trailingAnchor, constant: -10),
+            textField.topAnchor.constraint(equalTo: glassWrap.topAnchor),
+            textField.bottomAnchor.constraint(equalTo: glassWrap.bottomAnchor)
+        ])
+    }
+
+    private func setupLegacyGlass() {
+        glassWrap.layer.masksToBounds = true
+        glassWrap.layer.cornerRadius = 22
+        glassWrap.layer.borderWidth = 1
+        glassWrap.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
+        let blur = UIBlurEffect(style: .systemUltraThinMaterialDark)
+        let ev = UIVisualEffectView(effect: blur)
+        ev.translatesAutoresizingMaskIntoConstraints = false
+        ev.contentView.backgroundColor = UIColor(red: 0.06, green: 0.05, blue: 0.11, alpha: 0.46)
+        glassWrap.addSubview(ev)
+        NSLayoutConstraint.activate([
+            ev.topAnchor.constraint(equalTo: glassWrap.topAnchor),
+            ev.bottomAnchor.constraint(equalTo: glassWrap.bottomAnchor),
+            ev.leadingAnchor.constraint(equalTo: glassWrap.leadingAnchor),
+            ev.trailingAnchor.constraint(equalTo: glassWrap.trailingAnchor)
+        ])
+    }
+
+    func applyState(
+        visible: Bool,
+        value: String,
+        placeholder: String,
+        alpha: Double,
+        frame: [String: Any]?
+    ) {
+        if !textField.isFirstResponder && textField.text != value {
+            textField.text = value
+        }
+        if textField.placeholder != placeholder {
+            textField.attributedPlaceholder = NSAttributedString(
+                string: placeholder,
+                attributes: [.foregroundColor: UIColor.white.withAlphaComponent(0.54)]
+            )
+        }
+
+        if visible, let f = frame,
+           let x = (f["x"] as? NSNumber)?.doubleValue,
+           let y = (f["y"] as? NSNumber)?.doubleValue,
+           let w = (f["width"] as? NSNumber)?.doubleValue,
+           let h = (f["height"] as? NSNumber)?.doubleValue,
+           w > 40, h > 24 {
+            let nextRect = CGRect(x: x, y: y, width: w, height: h)
+            UIView.performWithoutAnimation {
+                if self.frame != nextRect {
+                    self.frame = nextRect
+                    self.layoutIfNeeded()
+                }
+            }
+        }
+
+        let clampedAlpha = CGFloat(max(0, min(1, alpha)))
+        let showNow = visible && clampedAlpha > 0.02
+        if !visible && textField.isFirstResponder {
+            textField.resignFirstResponder()
+        }
+        barVisible = showNow
+        isHidden = !showNow
+        isUserInteractionEnabled = showNow
+        self.alpha = showNow ? clampedAlpha : 0
+    }
+
+    @objc private func onEditingChanged() {
+        onTextChanged?(textField.text ?? "")
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        textField.resignFirstResponder()
+        return true
+    }
+
+    private static func makeSearchImage() -> UIImage {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 18, height: 18)).image { _ in
+            UIColor.white.setStroke()
+            let circle = UIBezierPath(ovalIn: CGRect(x: 2.5, y: 2.5, width: 10.0, height: 10.0))
+            circle.lineWidth = 1.8
+            circle.stroke()
+            let handle = UIBezierPath()
+            handle.move(to: CGPoint(x: 11.2, y: 11.2))
+            handle.addLine(to: CGPoint(x: 15.5, y: 15.5))
+            handle.lineWidth = 1.8
+            handle.lineCapStyle = .round
+            handle.stroke()
+        }
+        return img.withRenderingMode(.alwaysTemplate)
     }
 }
 

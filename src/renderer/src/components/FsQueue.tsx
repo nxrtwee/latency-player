@@ -48,7 +48,32 @@ export function FsQueue(): JSX.Element {
   const t = useT()
 
   const [filter, setFilter] = useState('')
+  const [collapsed, setCollapsed] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
+  const sheetSwipeRef = useRef<{ y: number; listAtTop: boolean } | null>(null)
+
+  function onSheetTouchStart(e: React.TouchEvent): void {
+    const t0 = e.touches[0]
+    if (!t0) return
+    const atTop = (listRef.current?.scrollTop ?? 0) <= 2
+    sheetSwipeRef.current = { y: t0.clientY, listAtTop: atTop }
+  }
+  function onSheetTouchMove(e: React.TouchEvent): void {
+    const start = sheetSwipeRef.current
+    const t0 = e.touches[0]
+    if (!start || !t0 || drag) return
+    const dy = t0.clientY - start.y
+    if (!collapsed && start.listAtTop && dy > 44) {
+      setCollapsed(true)
+      sheetSwipeRef.current = null
+    } else if (collapsed && dy < -32) {
+      setCollapsed(false)
+      sheetSwipeRef.current = null
+    }
+  }
+  function onSheetTouchEnd(): void {
+    sheetSwipeRef.current = null
+  }
 
   // Upcoming tracks keep their absolute queue index so jump/remove stay correct
   // after filtering (same contract as RightPanel).
@@ -149,22 +174,51 @@ export function FsQueue(): JSX.Element {
   }, [drag, reorderQueue])
 
   return (
-    <div className="fs-queue">
+    <div
+      className={`fs-queue ${collapsed ? 'is-collapsed' : ''}`}
+      onTouchStart={onSheetTouchStart}
+      onTouchMove={onSheetTouchMove}
+      onTouchEnd={onSheetTouchEnd}
+    >
       <div className="rp-card queue">
-        <div className="rp-head">
-          <span>{t('nextInQueue')}</span>
-          {upcoming.length > 0 && (
-            <button className="rp-clear" onClick={clearUpcoming}>
+        <button
+          type="button"
+          className="fsq-grabber-btn"
+          onClick={() => setCollapsed((v) => !v)}
+          aria-label={collapsed ? 'Expand queue' : 'Collapse queue'}
+        >
+          <span className="fsq-grabber" aria-hidden="true" />
+        </button>
+        <div className="rp-head" onClick={() => collapsed && setCollapsed(false)}>
+          <div className="fsq-head-title">
+            <span>{t('nextInQueue')}</span>
+            {upcoming.length > 0 && (
+              <small>
+                • {upcoming.length} {t('tracks')}
+              </small>
+            )}
+          </div>
+          {!collapsed && upcoming.length > 0 && (
+            <button
+              className="rp-clear"
+              onClick={(e) => {
+                e.stopPropagation()
+                clearUpcoming()
+              }}
+            >
               {t('clear')}
             </button>
           )}
+          {collapsed && <span className="fsq-expand-hint">⌃</span>}
         </div>
 
-        {/* The queue shares the screen with the player now, so the filter has to
-            earn its 36px: it appears once the list is long enough to be worth
-            filtering, and stays while a filter is active (otherwise a shrinking
-            queue could leave "no matches" with no way to clear it). */}
-        {(upcoming.length > 6 || filter) && (
+        {!collapsed && (
+          <>
+            {/* The queue shares the screen with the player now, so the filter has to
+                earn its 36px: it appears once the list is long enough to be worth
+                filtering, and stays while a filter is active (otherwise a shrinking
+                queue could leave "no matches" with no way to clear it). */}
+            {(upcoming.length > 3 || filter) && (
           <div className="q-filter">
             <SearchIcon size={14} />
             <input
@@ -240,7 +294,9 @@ export function FsQueue(): JSX.Element {
               )}
             </div>
           )}
-        </div>
+            </div>
+          </>
+        )}
       </div>
     </div>
   )

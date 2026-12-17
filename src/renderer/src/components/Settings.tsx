@@ -7,12 +7,21 @@ import { ColorPicker } from './ColorPicker'
 import { OverlayScrollbar } from './OverlayScrollbar'
 import { grabScroll } from '../grabScroll'
 import {
+  BackIcon,
+  ChevronRightIcon,
   CloseIcon,
+  ClockIcon,
+  DevicesIcon,
+  EqualizerIcon,
+  FolderIcon,
+  LyricsIcon,
+  PlayIcon,
   RealSoundCloudIcon,
   RealYandexMusicIcon,
   RealYouTubeMusicIcon,
   RealSpotifyIcon
 } from './Icons'
+import { Logo } from './Logo'
 import { HotkeysSettings } from './HotkeysSettings'
 
 const THEMES = [
@@ -347,6 +356,9 @@ export function Settings(): JSX.Element {
   const [coverCleared, setCoverCleared] = useState(false)
   const [coverStats, setCoverStats] = useState({ count: 0, bytes: 0 })
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [mobileCat, setMobileCat] = useState<
+    null | 'appearance' | 'playback' | 'services' | 'storage' | 'routing' | 'about'
+  >(null)
   const bodyRef = useRef<HTMLDivElement>(null)
 
   // Discord Rich Presence config lives in the main process (a small JSON file).
@@ -442,22 +454,38 @@ export function Settings(): JSX.Element {
     return `${(bytes / 1024 / 1024).toFixed(1)} MB`
   }
 
-  return (
-    <div className={`modal-backdrop ${closing ? 'closing' : ''}`} onMouseDown={close}>
-      <div className="modal settings-modal" onMouseDown={(e) => e.stopPropagation()}>
-        <div className="modal-head">
-          <h2>{t('settings')}</h2>
-          <button className="icon-btn" onClick={close} title="Close">
-            <CloseIcon size={18} />
-          </button>
-        </div>
+  const ru = lang === 'ru'
+  const connectedSvcs = [scAuth, ymAuth, ytmAuth, spAuth].filter(Boolean).length
+  const activeThemeColor =
+    theme === 'dynamic'
+      ? dynamicAccent
+      : theme === 'custom'
+        ? customAccent
+        : (THEMES.find((x) => x.id === theme)?.color ?? '#ff2e54')
+  const mobileCatTitles: Record<Exclude<typeof mobileCat, null>, string> = {
+    appearance: t('appearance'),
+    playback: t('playback'),
+    services: ru ? 'Музыкальные сервисы' : 'Music services',
+    storage: t('storage'),
+    routing: t('smartRoutingTitle'),
+    about: t('about')
+  }
+  const gfxBadgeLabel =
+    graphics === 'standard'
+      ? t('gfxStandard')
+      : graphics === 'balanced'
+        ? t('gfxBalanced')
+        : graphics === 'optimized'
+          ? t('gfxOptimized')
+          : t('gfxPerformance')
 
-        <div className="modal-body" ref={bodyRef} onMouseDown={grabScroll}>
-          {/* Appearance */}
-          <section className="set-block">
-            <div className="set-label">{t('appearance')}</div>
+  const settingsSections = (
+    <>
+      {/* Appearance */}
+      <section className="set-block" data-mcat="appearance">
+        <div className="set-label">{t('appearance')}</div>
 
-            {!isPhoneShell && (
+        {!isPhoneShell && (
               <>
                 <div className="set-row">
                   <div>
@@ -816,7 +844,7 @@ export function Settings(): JSX.Element {
           </section>
 
           {/* Playback */}
-          <section className="set-block">
+          <section className="set-block" data-mcat="playback">
             <div className="set-label">{t('playback')}</div>
             <div className="set-row">
               <div>
@@ -828,7 +856,7 @@ export function Settings(): JSX.Element {
           </section>
 
           {/* Sound */}
-          <section className="set-block">
+          <section className="set-block" data-mcat="playback">
             <div className="set-label">{t('soundSection')}</div>
             <div className="set-row">
               <div>
@@ -915,7 +943,7 @@ export function Settings(): JSX.Element {
           </section>
 
           {/* Lyrics */}
-          <section className="set-block">
+          <section className="set-block" data-mcat="playback">
             <div className="set-label">{t('lyrics')}</div>
             <div className="set-row">
               <div>
@@ -948,7 +976,7 @@ export function Settings(): JSX.Element {
           </section>
 
           {/* SoundCloud */}
-          <section className="set-block">
+          <section className="set-block" data-mcat="services">
             <div className="set-label">{t('scAccount')}</div>
             {scAuth ? (
               <>
@@ -1064,7 +1092,7 @@ export function Settings(): JSX.Element {
           </section>
 
           {/* Yandex Music */}
-          <section className="set-block">
+          <section className="set-block" data-mcat="services">
             <div className="set-label">{t('ymAccount')}</div>
             {ymAuth ? (
               <div className="set-account">
@@ -1116,7 +1144,7 @@ export function Settings(): JSX.Element {
 
           {/* YouTube Music (background web player & optional sign-in) */}
           {(typeof window.api?.ytmShowPlayerWindow === 'function' || typeof window.api?.ytmLogin === 'function') && (
-            <section className="set-block">
+            <section className="set-block" data-mcat="services">
               <div className="set-label">{t('ytmAccount')}</div>
               <div className="set-account">
                 {typeof window.api?.ytmShowPlayerWindow === 'function' && (
@@ -1161,7 +1189,7 @@ export function Settings(): JSX.Element {
 
           {/* Spotify */}
           {typeof window.api?.spLogin === 'function' && (
-            <section className="set-block">
+            <section className="set-block" data-mcat="services">
               <div className="set-label">{t('spAccount')}</div>
               {spAuth ? (
                 <div className="set-account">
@@ -1684,7 +1712,7 @@ export function Settings(): JSX.Element {
 
           {/* Likes sync — only meaningful when a service is connected */}
           {(scAuth || ymAuth || spAuth) && (
-            <section className="set-block">
+            <section className="set-block" data-mcat="services">
               <div className="set-label">{t('mirrorLikes')}</div>
               <div className="set-row">
                 <div>
@@ -1699,7 +1727,7 @@ export function Settings(): JSX.Element {
           {/* Cross-platform likes sync — a file, because there is no server. Not
               gated on auth: the likes list can hold SoundCloud/Yandex tracks that
               were imported while signed in and are still there afterwards. */}
-          <section className="set-block">
+          <section className="set-block" data-mcat="services">
             <div className="set-label">{t('likesSync')}</div>
             <div className="set-row col">
               <span className="set-row-sub">{t('likesSyncSub')}</span>
@@ -1724,7 +1752,7 @@ export function Settings(): JSX.Element {
           </section>
 
           {/* Storage */}
-          <section className="set-block">
+          <section className="set-block" data-mcat="storage">
             <div className="set-label">{t('storage')}</div>
             <div className="set-row">
               <span className="set-row-title">{t('lyricsCache')}</span>
@@ -1847,7 +1875,7 @@ export function Settings(): JSX.Element {
           )}
 
           {/* Smart traffic routing — desktop proxy bypass + TUN split-tunnel helper */}
-          <section className="set-block">
+          <section className="set-block" data-mcat="routing">
             <div className="set-label">{t('smartRoutingTitle')}</div>
             {hasRouting && (
               <>
@@ -1947,13 +1975,255 @@ export function Settings(): JSX.Element {
             </section>
           )}
 
-          <section className="set-block">
+          <section className="set-block" data-mcat="about">
             <div className="set-label">{t('about')}</div>
             <p className="set-hint">{t('aboutText')}</p>
             <p className="set-devs">
               {t('developers')}: <strong>icountedtheblink</strong> &amp; <strong>Claude</strong>
             </p>
           </section>
+    </>
+  )
+
+  if (isPhoneShell) {
+    return (
+      <div className="mset-page" data-mcat={mobileCat ?? 'root'}>
+        {mobileCat === null ? (
+          <div className="mset-scroll">
+            <div className="mset-aurora" aria-hidden="true" />
+
+            <header className="mset-head">
+              <div>
+                <h1 className="mset-title">{t('settings')}</h1>
+                <p className="mset-sub">
+                  {ru ? 'Настрой Latency под себя' : 'Customize Latency to your taste'}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="mset-info-btn"
+                onClick={() => setMobileCat('about')}
+                aria-label={t('about')}
+                title={t('about')}
+              >
+                <span>i</span>
+              </button>
+            </header>
+
+            <button
+              type="button"
+              className="mset-hero-card"
+              onClick={() => setMobileCat('about')}
+            >
+              <div className="mset-hero-logo">
+                <Logo size={34} />
+              </div>
+              <div className="mset-hero-meta">
+                <span className="mset-hero-name">Latency</span>
+                <span className="mset-hero-ver">
+                  {ru ? 'Версия 1.8.1' : 'Version 1.8.1'}
+                </span>
+              </div>
+              <ChevronRightIcon size={18} />
+            </button>
+
+            <div className="mset-group-label">{ru ? 'Основные' : 'General'}</div>
+            <div className="mset-group">
+              <button
+                type="button"
+                className="mset-item"
+                onClick={() => setMobileCat('appearance')}
+              >
+                <span className="mset-item-ic">
+                  <span
+                    className="mset-swatch-dot"
+                    style={{
+                      background: `linear-gradient(135deg, ${activeThemeColor}, #8b5cff)`
+                    }}
+                  />
+                </span>
+                <span className="mset-item-text">
+                  <strong>{t('appearance')}</strong>
+                  <small>
+                    {ru ? 'Темы, цвета, фон и масштаб' : 'Themes, colors, backdrop & scale'}
+                  </small>
+                </span>
+                <span
+                  className="mset-preview-pill"
+                  style={{
+                    background: `linear-gradient(135deg, ${activeThemeColor}, #3aa0ff)`
+                  }}
+                />
+                <ChevronRightIcon size={16} />
+              </button>
+
+              <button
+                type="button"
+                className="mset-item"
+                onClick={() => setMobileCat('playback')}
+              >
+                <span className="mset-item-ic">
+                  <PlayIcon size={17} />
+                </span>
+                <span className="mset-item-text">
+                  <strong>{t('playback')}</strong>
+                  <small>
+                    {ru
+                      ? 'Звук, нормализация, кроссфейд и текст'
+                      : 'Audio, normalizer, crossfade & lyrics'}
+                  </small>
+                </span>
+                <ChevronRightIcon size={16} />
+              </button>
+
+              <button
+                type="button"
+                className="mset-item"
+                onClick={() => setMobileCat('storage')}
+              >
+                <span className="mset-item-ic">
+                  <FolderIcon size={17} />
+                </span>
+                <span className="mset-item-text">
+                  <strong>{t('storage')}</strong>
+                  <small>
+                    {ru ? 'Скачанные треки, обложки и кэш' : 'Offline tracks, covers & cache'}
+                  </small>
+                </span>
+                {offlineCount > 0 && <span className="mset-val-pill">{offlineCount}</span>}
+                <ChevronRightIcon size={16} />
+              </button>
+            </div>
+
+            <div className="mset-group-label">{ru ? 'Источники' : 'Sources'}</div>
+            <div className="mset-group">
+              <button
+                type="button"
+                className="mset-item"
+                onClick={() => setMobileCat('services')}
+              >
+                <span className="mset-item-ic">
+                  <EqualizerIcon size={17} />
+                </span>
+                <span className="mset-item-text">
+                  <strong>{ru ? 'Музыкальные сервисы' : 'Music services'}</strong>
+                  <small>
+                    {connectedSvcs > 0
+                      ? ru
+                        ? `Подключено: ${connectedSvcs}`
+                        : `Connected: ${connectedSvcs}`
+                      : 'Spotify, Yandex, YouTube Music, SoundCloud'}
+                  </small>
+                </span>
+                <span className="mset-svc-dots" aria-hidden="true">
+                  <RealSpotifyIcon size={15} />
+                  <RealYouTubeMusicIcon size={15} />
+                  <RealYandexMusicIcon size={15} />
+                  <RealSoundCloudIcon size={15} />
+                </span>
+                <ChevronRightIcon size={16} />
+              </button>
+            </div>
+
+            <div className="mset-group-label">{ru ? 'Дополнительно' : 'More'}</div>
+            <div className="mset-group">
+              <button
+                type="button"
+                className="mset-item"
+                onClick={() => setMobileCat('appearance')}
+              >
+                <span className="mset-item-ic">
+                  <ClockIcon size={17} />
+                </span>
+                <span className="mset-item-text">
+                  <strong>{t('graphics')}</strong>
+                  <small>
+                    {ru ? 'FPS, эффекты и визуализация' : 'FPS, visual effects & sliders'}
+                  </small>
+                </span>
+                <span className="mset-val-pill accent">{gfxBadgeLabel}</span>
+                <ChevronRightIcon size={16} />
+              </button>
+
+              <button
+                type="button"
+                className="mset-item"
+                onClick={() => setMobileCat('routing')}
+              >
+                <span className="mset-item-ic">
+                  <DevicesIcon size={17} />
+                </span>
+                <span className="mset-item-text">
+                  <strong>{t('smartRoutingTitle')}</strong>
+                  <small>
+                    {ru ? 'Маршрутизация и прокси' : 'Routing & network rules'}
+                  </small>
+                </span>
+                <ChevronRightIcon size={16} />
+              </button>
+
+              <div className="mset-item is-static">
+                <span className="mset-item-ic">
+                  <LyricsIcon size={17} />
+                </span>
+                <span className="mset-item-text">
+                  <strong>{t('language')}</strong>
+                  <small>{lang === 'ru' ? 'Русский' : 'English'}</small>
+                </span>
+                <div className="mix-toggle mset-lang-seg">
+                  <button
+                    type="button"
+                    className={lang === 'ru' ? 'active' : ''}
+                    onClick={() => setLang('ru')}
+                  >
+                    RU
+                  </button>
+                  <button
+                    type="button"
+                    className={lang === 'en' ? 'active' : ''}
+                    onClick={() => setLang('en')}
+                  >
+                    EN
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="mset-detail">
+            <div className="mset-detail-bar">
+              <button
+                type="button"
+                className="m-glass-circle-btn"
+                onClick={() => setMobileCat(null)}
+                aria-label={t('back')}
+              >
+                <BackIcon size={19} />
+              </button>
+              <h2 className="mset-detail-title">{mobileCatTitles[mobileCat]}</h2>
+            </div>
+
+            <div className="mset-scroll detail-body">
+              <div className="modal-body mset-sections">{settingsSections}</div>
+            </div>
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className={`modal-backdrop ${closing ? 'closing' : ''}`} onMouseDown={close}>
+      <div className="modal settings-modal" onMouseDown={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h2>{t('settings')}</h2>
+          <button className="icon-btn" onClick={close} title="Close">
+            <CloseIcon size={18} />
+          </button>
+        </div>
+
+        <div className="modal-body" ref={bodyRef} onMouseDown={grabScroll}>
+          {settingsSections}
         </div>
         <OverlayScrollbar scrollRef={bodyRef} />
       </div>

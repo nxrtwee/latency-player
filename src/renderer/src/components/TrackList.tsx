@@ -11,10 +11,15 @@ import {
   ImageIcon,
   PlusIcon,
   RefreshIcon,
-  RadioIcon
+  RadioIcon,
+  HeartIcon,
+  FolderIcon,
+  QueueIcon
 } from './Icons'
 import { TrackRow } from './TrackRow'
 import { ListMenu } from './ListMenu'
+import { MobileCollectionHero } from './MobileCollectionHero'
+import { isMobileShell, useMobileChrome } from '../mobileChrome'
 import { useT } from '../i18n'
 import { useVirtualRows } from '../useVirtualRows'
 import { COARSE_POINTER, ROW_H_TOUCH, ROW_H_TOUCH_COMPACT } from '../touch'
@@ -107,8 +112,9 @@ export function TrackList(): JSX.Element {
   const headerCover =
     customTabCover ??
     (source === 'playlist' ? selectedPlaylist?.cover : undefined) ??
-    list.find((t) => t.artwork)?.artwork
+    baseList.find((t) => t.artwork)?.artwork
   const totalSec = list.reduce((sum, t) => sum + (t.durationSec ?? 0), 0)
+  const phone = isMobileShell()
 
   // "Download all" state: streaming tracks not yet cached are downloadable; local
   // files are already on disk. Busy while any list track is in flight.
@@ -144,6 +150,38 @@ export function TrackList(): JSX.Element {
     play(Math.floor(Math.random() * list.length))
   }
 
+  useMobileChrome(phone, {
+    showBack: true,
+    shuffleDisabled: !list.length,
+    onShuffle: shufflePlay,
+    downloadMode: source === 'local' ? 'add' : 'download',
+    downloadState:
+      source === 'local'
+        ? loading
+          ? 'busy'
+          : 'idle'
+        : dlBusy
+          ? 'busy'
+          : allSaved
+            ? 'done'
+            : 'idle',
+    downloadDisabled: source === 'local' ? loading : !list.length || dlBusy || allSaved,
+    onDownload: () => {
+      if (source === 'local') void addFolder()
+      else void downloadAll(list)
+    },
+    playlistMode: 'menu',
+    playlistDisabled: !list.length,
+    listTracks: list,
+    canCustomizeCover,
+    hasCustomCover: Boolean(customTabCover),
+    onChangeCover: () => setTabCover(tabKey),
+    onResetCover: () => resetTabCover(tabKey),
+    filterValue: textQuery,
+    filterPlaceholder: t('filterTracks'),
+    onFilterChange: setTextQuery
+  })
+
   function emptyText(): string {
     if (source === 'likes') return t('emptyLikes')
     if (source === 'recent') return t('emptyRecent')
@@ -153,111 +191,159 @@ export function TrackList(): JSX.Element {
     return COARSE_POINTER ? t('emptyLocalTouch') : t('emptyLocal')
   }
 
-  return (
-    <section className="tracklist">
-      <div className="ph-aurora" />
+  const mobileBadgeIcon =
+    source === 'likes' ? (
+      <HeartIcon size={18} />
+    ) : source === 'offline' ? (
+      <DownloadIcon size={18} />
+    ) : source === 'recent' ? (
+      <ClockIcon size={18} />
+    ) : source === 'local' ? (
+      <FolderIcon size={18} />
+    ) : (
+      <QueueIcon size={18} />
+    )
 
-      <header className="ph">
-        <div className="ph-cover">
-          {headerCover ? <img src={headerCover} alt="" /> : <span className="ph-cover-glyph">♪</span>}
-          {canCustomizeCover && (
-            <div className="ph-cover-edit">
-              <button
-                className="ph-cover-btn"
-                title={t('changeCover')}
-                onClick={() => setTabCover(tabKey)}
-              >
-                <ImageIcon size={14} />
-              </button>
-              {customTabCover && (
-                <button
-                  className="ph-cover-btn"
-                  title={t('resetCover')}
-                  onClick={() => resetTabCover(tabKey)}
-                >
-                  <RefreshIcon size={14} />
-                </button>
+  return (
+    <section className={`tracklist ${phone ? 'mcol-page' : ''}`}>
+      {phone ? (
+        <MobileCollectionHero
+          cover={headerCover}
+          eyebrow={meta.label && source !== 'likes' ? meta.label : undefined}
+          title={title}
+          subtitle={
+            list.length > 0 ? (
+              <>
+                <span>
+                  {list.length} {t('tracks')}
+                </span>
+                {totalSec > 0 && (
+                  <>
+                    <span className="dot">•</span>
+                    <span>{formatTotal(totalSec)}</span>
+                  </>
+                )}
+              </>
+            ) : (
+              meta.desc || undefined
+            )
+          }
+          badgeIcon={mobileBadgeIcon}
+          onPlay={() => play(0)}
+          playDisabled={!list.length}
+          filter={{
+            value: textQuery,
+            placeholder: t('filterTracks'),
+            onChange: setTextQuery
+          }}
+        />
+      ) : (
+        <>
+          <div className="ph-aurora" />
+
+          <header className="ph">
+            <div className="ph-cover">
+              {headerCover ? <img src={headerCover} alt="" /> : <span className="ph-cover-glyph">♪</span>}
+              {canCustomizeCover && (
+                <div className="ph-cover-edit">
+                  <button
+                    className="ph-cover-btn"
+                    title={t('changeCover')}
+                    onClick={() => setTabCover(tabKey)}
+                  >
+                    <ImageIcon size={14} />
+                  </button>
+                  {customTabCover && (
+                    <button
+                      className="ph-cover-btn"
+                      title={t('resetCover')}
+                      onClick={() => resetTabCover(tabKey)}
+                    >
+                      <RefreshIcon size={14} />
+                    </button>
+                  )}
+                </div>
               )}
             </div>
-          )}
-        </div>
-        <div className="ph-info">
-          {meta.label && <span className="ph-label">{meta.label}</span>}
-          <h1 className="ph-title">{title}</h1>
-          <div className="ph-meta">
-            <span>
-              {list.length} {t('tracks')}
-            </span>
-            {totalSec > 0 && (
-              <>
-                <span className="dot">•</span>
-                <span>{formatTotal(totalSec)}</span>
-              </>
-            )}
-          </div>
-          {meta.desc && <p className="ph-desc">{meta.desc}</p>}
+            <div className="ph-info">
+              {meta.label && <span className="ph-label">{meta.label}</span>}
+              <h1 className="ph-title">{title}</h1>
+              <div className="ph-meta">
+                <span>
+                  {list.length} {t('tracks')}
+                </span>
+                {totalSec > 0 && (
+                  <>
+                    <span className="dot">•</span>
+                    <span>{formatTotal(totalSec)}</span>
+                  </>
+                )}
+              </div>
+              {meta.desc && <p className="ph-desc">{meta.desc}</p>}
 
-          <div className="ph-actions">
-            <button className="btn-play" onClick={() => play(0)} disabled={!list.length}>
-              <PlayIcon size={18} />
-              <span>{t('play')}</span>
-            </button>
-            {/* Import lives here on touch as well as in the drawer: the drawer's
-                copy is a scroll away and closes itself when you open this page,
-                which is exactly when an empty library needs the button. */}
-            {COARSE_POINTER && source === 'local' && (
-              <button
-                className="btn-round"
-                title={t('importTracks')}
-                disabled={loading}
-                onClick={() => addFolder()}
-              >
-                {loading ? <span className="btn-spin" /> : <PlusIcon size={18} />}
-              </button>
-            )}
-            <button className="btn-round" title="Shuffle" onClick={shufflePlay} disabled={!list.length}>
-              <ShuffleIcon size={18} />
-            </button>
-            <button
-              className={`btn-round ${allSaved ? 'done' : ''}`}
-              title={dlBusy ? t('downloadingAll') : allSaved ? t('downloaded') : t('downloadAll')}
-              onClick={() => downloadAll(list)}
-              disabled={!list.length || dlBusy || allSaved}
-            >
-              {dlBusy ? (
-                <span className="btn-spin" />
-              ) : allSaved ? (
-                <CheckIcon size={18} />
-              ) : (
-                <DownloadIcon size={18} />
-              )}
-            </button>
-            {source === 'likes' && (
-              <button
-                className={`btn-round ${radioActive ? 'active' : ''}`}
-                title={t('personalRadio')}
-                aria-label={t('personalRadio')}
-                onClick={() => openRadioSetup()}
-              >
-                <RadioIcon size={18} />
-              </button>
-            )}
-            <ListMenu tracks={list} />
-          </div>
-        </div>
-      </header>
+              <div className="ph-actions">
+                <button className="btn-play" onClick={() => play(0)} disabled={!list.length}>
+                  <PlayIcon size={18} />
+                  <span>{t('play')}</span>
+                </button>
+                {/* Import lives here on touch as well as in the drawer: the drawer's
+                    copy is a scroll away and closes itself when you open this page,
+                    which is exactly when an empty library needs the button. */}
+                {COARSE_POINTER && source === 'local' && (
+                  <button
+                    className="btn-round"
+                    title={t('importTracks')}
+                    disabled={loading}
+                    onClick={() => addFolder()}
+                  >
+                    {loading ? <span className="btn-spin" /> : <PlusIcon size={18} />}
+                  </button>
+                )}
+                <button className="btn-round" title="Shuffle" onClick={shufflePlay} disabled={!list.length}>
+                  <ShuffleIcon size={18} />
+                </button>
+                <button
+                  className={`btn-round ${allSaved ? 'done' : ''}`}
+                  title={dlBusy ? t('downloadingAll') : allSaved ? t('downloaded') : t('downloadAll')}
+                  onClick={() => downloadAll(list)}
+                  disabled={!list.length || dlBusy || allSaved}
+                >
+                  {dlBusy ? (
+                    <span className="btn-spin" />
+                  ) : allSaved ? (
+                    <CheckIcon size={18} />
+                  ) : (
+                    <DownloadIcon size={18} />
+                  )}
+                </button>
+                {source === 'likes' && (
+                  <button
+                    className={`btn-round ${radioActive ? 'active' : ''}`}
+                    title={t('personalRadio')}
+                    aria-label={t('personalRadio')}
+                    onClick={() => openRadioSetup()}
+                  >
+                    <RadioIcon size={18} />
+                  </button>
+                )}
+                <ListMenu tracks={list} />
+              </div>
+            </div>
+          </header>
 
-      <div className="tl-toolbar">
-        <div className="search-box">
-          <SearchIcon size={16} />
-          <input
-            className="search"
-            placeholder={t('filterTracks')}
-            value={textQuery}
-            onChange={(e) => setTextQuery(e.target.value)}
-          />
-        </div>
-      </div>
+          <div className="tl-toolbar">
+            <div className="search-box">
+              <SearchIcon size={16} />
+              <input
+                className="search"
+                placeholder={t('filterTracks')}
+                value={textQuery}
+                onChange={(e) => setTextQuery(e.target.value)}
+              />
+            </div>
+          </div>
+        </>
+      )}
 
       <div className="tl-head">
         <span className="c-index">#</span>

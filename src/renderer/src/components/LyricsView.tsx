@@ -38,6 +38,7 @@ import {
   CloseIcon,
   FilmIcon,
   LyricsIcon,
+  CommentIcon,
   EqualizerIcon,
   HeartIcon,
   HeartFilledIcon,
@@ -46,6 +47,7 @@ import {
   RepeatOneIcon,
   SearchIcon
 } from './Icons'
+import { CommentsPage } from './CommentsPage'
 
 interface Lyrics {
   source: string
@@ -296,8 +298,10 @@ export function LyricsView(): JSX.Element {
   // from the corner button, not a second tab. Desktop has only ever been karaoke,
   // so `lyricsMode` is constant true there and `immersive` constant false.
   const [touchLyrics, setTouchLyrics] = useState(false)
+  const [showComments, setShowComments] = useState(false)
+  const [cornerOpen, setCornerOpen] = useState(false)
   const lyricsMode = !COARSE_POINTER || touchLyrics
-  const immersive = COARSE_POINTER && touchLyrics
+  const immersive = false
 
   // Only reveal the custom background once it's fully decoded — then it crossfades
   // in over the gradient base, so there's never a half-loaded flash on open. Video
@@ -433,7 +437,7 @@ export function LyricsView(): JSX.Element {
   }, [cover])
 
   useEffect(() => {
-    if (!track) {
+    if (!track || !lyricsMode) {
       setLyrics(null)
       setStatus('idle')
       setCandidates([])
@@ -606,7 +610,7 @@ export function LyricsView(): JSX.Element {
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trackKey, reloadKey])
+  }, [trackKey, reloadKey, lyricsMode])
 
   async function selectCandidate(cand: LyricsCandidate): Promise<void> {
     if (!track) return
@@ -956,114 +960,149 @@ export function LyricsView(): JSX.Element {
           stack is a top-left row, and it gains the switch into the karaoke text —
           the phone's default view is the player itself. */}
       {track && (
-        <div className="fsplayer-corner">
+        <div
+          className={`fsplayer-corner ${COARSE_POINTER ? (cornerOpen ? 'expanded' : 'collapsed') : ''}`}
+          onClick={(e) => e.stopPropagation()}
+        >
           {COARSE_POINTER && (
             <button
-              className={`fsplayer-bg-btn fs-lyrics-btn ${touchLyrics ? 'on' : ''}`}
-              onClick={() => setTouchLyrics((v) => !v)}
-              title={tr('lyrics')}
+              type="button"
+              className={`fsplayer-bg-btn fs-corner-toggle ${cornerOpen ? 'on' : ''}`}
+              onClick={() => setCornerOpen((v) => !v)}
+              title={tr('moreActions')}
+              aria-expanded={cornerOpen}
             >
-              <LyricsIcon size={19} />
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path
+                  d="M3.5 5.5h11M3.5 10h8M3.5 14.5h11M14.5 8l2.5 2-2.5 2"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
             </button>
           )}
-          {(status === 'ok' || status === 'none' || status === 'candidates') && (
+          {(!COARSE_POINTER || cornerOpen) && (
             <>
-              {isManual && (
+              {COARSE_POINTER && (
                 <button
-                  className="fsplayer-bg-btn"
-                  onClick={removeManual}
-                  title={tr('removeManualSync')}
+                  className={`fsplayer-bg-btn fs-lyrics-btn ${touchLyrics ? 'on' : ''}`}
+                  onClick={() => setTouchLyrics((v) => !v)}
+                  title={tr('lyrics')}
                 >
-                  <CloseIcon size={18} />
+                  <LyricsIcon size={19} />
                 </button>
               )}
-              <button
-                className={`fsplayer-bg-btn ${showPicker ? 'on' : ''}`}
-                onClick={() => void openPickerManual()}
-                title={tr('lyricsChooseVersion')}
-              >
-                <SearchIcon size={17} />
-              </button>
-              <button
-                className="fsplayer-bg-btn"
-                onClick={() => {
-                  forceRef.current = true
-                  setReloadKey((k) => k + 1)
-                }}
-                title={tr('resetLyrics')}
-              >
-                <RefreshIcon size={17} />
-              </button>
-              <button
-                className="fsplayer-bg-btn"
-                onClick={() => setEditing(true)}
-                disabled={!seedText}
-                title={isManual ? tr('editSync') : tr('syncManually')}
-              >
-                <ClockIcon size={18} />
-              </button>
-            </>
-          )}
-          {isPhoneShell && (
-            <button
-              className="fsplayer-bg-btn"
-              onClick={() => setEqOpen(true)}
-              title={tr('equalizer')}
-            >
-              <EqualizerIcon size={18} />
-            </button>
-          )}
-          <div className="fsplayer-kbg" ref={kbgRef}>
-            <button
-              className={`fsplayer-bg-btn kbg-toggle ${hasKaraokeBg ? 'on' : ''}`}
-              title={tr('trackBackground')}
-              onClick={() => setKbgMenu((v) => !v)}
-            >
-              <FilmIcon size={19} />
-            </button>
-            {kbgMenu && (
-              <div className="kbg-menu" onClick={(e) => e.stopPropagation()}>
-                <div className="kbg-menu-head">{tr('trackBackground')}</div>
-                <div className="kbg-scope-label">{tr('kbgScope')}</div>
-                <div className="mix-toggle kbg-scope">
-                  <button
-                    className={karaokeBgScope === 'track' ? 'active' : ''}
-                    onClick={() => setKaraokeBgScope('track')}
-                  >
-                    {tr('kbgScopeTrack')}
-                  </button>
-                  <button
-                    className={karaokeBgScope === 'all' ? 'active' : ''}
-                    onClick={() => setKaraokeBgScope('all')}
-                  >
-                    {tr('kbgScopeAll')}
-                  </button>
-                </div>
-                <button className="kbg-opt" onClick={() => { setKaraokeImage(track.id); setKbgMenu(false) }}>
-                  {tr('kbgImage')}
+              {isPhoneShell && (
+                <button
+                  className={`fsplayer-bg-btn ${showComments ? 'on' : ''}`}
+                  onClick={() => setShowComments((v) => !v)}
+                  title={tr('commentsSidebar')}
+                >
+                  <CommentIcon size={18} />
                 </button>
-                <button className="kbg-opt" onClick={() => { setKaraokeVideoFile(track.id); setKbgMenu(false) }}>
-                  {tr('kbgVideoFile')}
+              )}
+              {lyricsMode && (status === 'ok' || status === 'none' || status === 'candidates') && (
+                <>
+                  {isManual && (
+                    <button
+                      className="fsplayer-bg-btn"
+                      onClick={removeManual}
+                      title={tr('removeManualSync')}
+                    >
+                      <CloseIcon size={18} />
+                    </button>
+                  )}
+                  <button
+                    className={`fsplayer-bg-btn ${showPicker ? 'on' : ''}`}
+                    onClick={() => void openPickerManual()}
+                    title={tr('lyricsChooseVersion')}
+                  >
+                    <SearchIcon size={17} />
+                  </button>
+                  <button
+                    className="fsplayer-bg-btn"
+                    onClick={() => {
+                      forceRef.current = true
+                      setReloadKey((k) => k + 1)
+                    }}
+                    title={tr('resetLyrics')}
+                  >
+                    <RefreshIcon size={17} />
+                  </button>
+                  <button
+                    className="fsplayer-bg-btn"
+                    onClick={() => setEditing(true)}
+                    disabled={!seedText}
+                    title={isManual ? tr('editSync') : tr('syncManually')}
+                  >
+                    <ClockIcon size={18} />
+                  </button>
+                </>
+              )}
+              {isPhoneShell && (
+                <button
+                  className="fsplayer-bg-btn"
+                  onClick={() => setEqOpen(true)}
+                  title={tr('equalizer')}
+                >
+                  <EqualizerIcon size={18} />
                 </button>
-                {!!perTrackBg && (
-                  <button
-                    className="kbg-opt danger"
-                    onClick={() => { resetKaraokeBg(track.id); setKbgMenu(false) }}
-                  >
-                    {tr('kbgReset')}
-                  </button>
-                )}
-                {!!karaokeBgAll && (
-                  <button
-                    className="kbg-opt danger"
-                    onClick={() => { resetKaraokeBgAll(); setKbgMenu(false) }}
-                  >
-                    {tr('kbgResetAll')}
-                  </button>
+              )}
+              <div className="fsplayer-kbg" ref={kbgRef}>
+                <button
+                  className={`fsplayer-bg-btn kbg-toggle ${hasKaraokeBg ? 'on' : ''}`}
+                  title={tr('trackBackground')}
+                  onClick={() => setKbgMenu((v) => !v)}
+                >
+                  <FilmIcon size={19} />
+                </button>
+                {kbgMenu && (
+                  <div className="kbg-menu" onClick={(e) => e.stopPropagation()}>
+                    <div className="kbg-menu-head">{tr('trackBackground')}</div>
+                    <div className="kbg-scope-label">{tr('kbgScope')}</div>
+                    <div className="mix-toggle kbg-scope">
+                      <button
+                        className={karaokeBgScope === 'track' ? 'active' : ''}
+                        onClick={() => setKaraokeBgScope('track')}
+                      >
+                        {tr('kbgScopeTrack')}
+                      </button>
+                      <button
+                        className={karaokeBgScope === 'all' ? 'active' : ''}
+                        onClick={() => setKaraokeBgScope('all')}
+                      >
+                        {tr('kbgScopeAll')}
+                      </button>
+                    </div>
+                    <button className="kbg-opt" onClick={() => { setKaraokeImage(track.id); setKbgMenu(false) }}>
+                      {tr('kbgImage')}
+                    </button>
+                    <button className="kbg-opt" onClick={() => { setKaraokeVideoFile(track.id); setKbgMenu(false) }}>
+                      {tr('kbgVideoFile')}
+                    </button>
+                    {!!perTrackBg && (
+                      <button
+                        className="kbg-opt danger"
+                        onClick={() => { resetKaraokeBg(track.id); setKbgMenu(false) }}
+                      >
+                        {tr('kbgReset')}
+                      </button>
+                    )}
+                    {!!karaokeBgAll && (
+                      <button
+                        className="kbg-opt danger"
+                        onClick={() => { resetKaraokeBgAll(); setKbgMenu(false) }}
+                      >
+                        {tr('kbgResetAll')}
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
-            )}
-          </div>
+            </>
+          )}
         </div>
       )}
 
@@ -1074,15 +1113,6 @@ export function LyricsView(): JSX.Element {
               <img key={cover} src={cover} alt="" onError={(e) => handleCoverError(e, track)} />
             ) : (
               <span>♫</span>
-            )}
-            {COARSE_POINTER && track && (
-              <button
-                className={`np-like ${liked ? 'liked' : ''}`}
-                title={liked ? 'Unlike' : 'Like'}
-                onClick={() => toggleLike(track)}
-              >
-                {liked ? <HeartFilledIcon size={18} /> : <HeartIcon size={18} />}
-              </button>
             )}
             {isPhoneShell && track && (
               <div
@@ -1135,7 +1165,7 @@ export function LyricsView(): JSX.Element {
                 )}
               </div>
             )}
-            {track && (
+            {!COARSE_POINTER && track && (
               <div className="cover-edit">
                 <button
                   className="cover-edit-btn"
@@ -1155,21 +1185,50 @@ export function LyricsView(): JSX.Element {
                 )}
               </div>
             )}
-          </div>
-          <div className="fsplayer-title">
-            {track?.title ?? tr('nothingPlaying')}
-            {track?.explicit && (
-              <span className="t-explicit-badge lg" title="Explicit">
+            {COARSE_POINTER && track?.explicit && (
+              <span className="fs-art-explicit" title="Explicit">
                 E
               </span>
             )}
           </div>
-          {track && (
-            <div className="fsplayer-artist">
-              <ArtistLinks track={track} onAfterOpen={requestClose} />
+          {COARSE_POINTER ? (
+            <div className="fsplayer-meta-row">
+              <div className="fsplayer-meta-text">
+                <div className="fsplayer-title">{track?.title ?? tr('nothingPlaying')}</div>
+                {track && (
+                  <div className="fsplayer-artist">
+                    <ArtistLinks track={track} onAfterOpen={requestClose} />
+                  </div>
+                )}
+              </div>
+              {track && (
+                <button
+                  className={`fsplayer-meta-like ${liked ? 'liked' : ''}`}
+                  title={liked ? 'Unlike' : 'Like'}
+                  onClick={() => toggleLike(track)}
+                >
+                  {liked ? <HeartFilledIcon size={21} /> : <HeartIcon size={21} />}
+                </button>
+              )}
             </div>
+          ) : (
+            <>
+              <div className="fsplayer-title">
+                {track?.title ?? tr('nothingPlaying')}
+                {track?.explicit && (
+                  <span className="t-explicit-badge lg" title="Explicit">
+                    E
+                  </span>
+                )}
+              </div>
+              {track && (
+                <div className="fsplayer-artist">
+                  <ArtistLinks track={track} onAfterOpen={requestClose} />
+                </div>
+              )}
+            </>
           )}
-          {isManual && <span className="sync-badge side">{tr('manualSynced')}</span>}
+          {!COARSE_POINTER && isManual && <span className="sync-badge side">{tr('manualSynced')}</span>}
         </div>
 
         {lyricsMode && (
@@ -1448,28 +1507,59 @@ export function LyricsView(): JSX.Element {
       </div>
 
       <div className="fsplayer-controls">
-        <span className="pb-time">{formatTime(positionSec)}</span>
-        {disableVisualizers ? (
-          <Slider
-            className="fsplayer-seek-slider"
-            value={positionSec}
-            max={durationSec || 1}
-            step={0.1}
-            onChange={seek}
-            ariaLabel="Seek"
-          />
+        {COARSE_POINTER ? (
+          <div className="fsplayer-seek-block">
+            {disableVisualizers ? (
+              <Slider
+                className="fsplayer-seek-slider"
+                value={positionSec}
+                max={durationSec || 1}
+                step={0.1}
+                onChange={seek}
+                ariaLabel="Seek"
+              />
+            ) : (
+              <Waveform
+                className="fsplayer-wave fsplayer-wave-main"
+                seed={track?.id ?? 'latency'}
+                positionSec={positionSec}
+                durationSec={durationSec}
+                onSeek={seek}
+                bars={64}
+                reactivity={0.85}
+              />
+            )}
+            <div className="fsplayer-times">
+              <span className="pb-time">{formatTime(positionSec)}</span>
+              <span className="pb-time">{formatTime(durationSec)}</span>
+            </div>
+          </div>
         ) : (
-          <Waveform
-            className="fsplayer-wave"
-            seed={track?.id ?? 'latency'}
-            positionSec={positionSec}
-            durationSec={durationSec}
-            onSeek={seek}
-            bars={120}
-            reactivity={0.85}
-          />
+          <>
+            <span className="pb-time">{formatTime(positionSec)}</span>
+            {disableVisualizers ? (
+              <Slider
+                className="fsplayer-seek-slider"
+                value={positionSec}
+                max={durationSec || 1}
+                step={0.1}
+                onChange={seek}
+                ariaLabel="Seek"
+              />
+            ) : (
+              <Waveform
+                className="fsplayer-wave"
+                seed={track?.id ?? 'latency'}
+                positionSec={positionSec}
+                durationSec={durationSec}
+                onSeek={seek}
+                bars={120}
+                reactivity={0.85}
+              />
+            )}
+            <span className="pb-time">{formatTime(durationSec)}</span>
+          </>
         )}
-        <span className="pb-time">{formatTime(durationSec)}</span>
         <div className="fsplayer-transport">
           {COARSE_POINTER && (
             <button
@@ -1508,6 +1598,12 @@ export function LyricsView(): JSX.Element {
       {/* Immersive karaoke, chrome hidden: this swallows the tap that brings the
           chrome back, so it cannot also land on a lyric line (which would seek). */}
       {immersive && !chromeOn && <div className="fs-tap-catch" onClick={bumpChrome} />}
+
+      {showComments && track && (
+        <div className="fs-comments-pane" onClick={(e) => e.stopPropagation()}>
+          <CommentsPage embedded onClose={() => setShowComments(false)} />
+        </div>
+      )}
 
       {editing && track && (
         <SyncEditor

@@ -8,12 +8,19 @@ import {
   YandexIcon,
   YouTubeMusicIcon,
   SpotifyIcon,
+  RealSoundCloudIcon,
+  RealYandexMusicIcon,
+  RealYouTubeMusicIcon,
+  RealSpotifyIcon,
   ClockIcon,
   PlayIcon,
-  AutopilotIcon
+  AutopilotIcon,
+  LyricsIcon,
+  CloseIcon
 } from './Icons'
 import { TrackRow } from './TrackRow'
 import { handleCoverError } from '../cover'
+import { isMobileShell } from '../mobileChrome'
 
 const GENRES = [
   'lofi',
@@ -76,6 +83,10 @@ export function ExplorePage(): JSX.Element {
   const openArtist = usePlayer((s) => s.openArtist)
   const openAlbum = usePlayer((s) => s.openAlbum)
   const playQueue = usePlayer((s) => s.playQueue)
+  const searchHistory = usePlayer((s) => s.searchHistory)
+  const clearSearchHistory = usePlayer((s) => s.clearSearchHistory)
+  const lang = usePlayer((s) => s.lang)
+  const phone = isMobileShell()
   const t = useT()
   // Status strings ("Searching {p}…") name the active provider.
   const providerName =
@@ -194,105 +205,24 @@ export function ExplorePage(): JSX.Element {
     playQueue(resolved.map((r) => r.track), index)
   }
 
+  const hasTrackResults = hasResults || searchArtists.length > 0 || searchAlbums.length > 0
+  const POPULAR_QUERIES = ['lo-fi hip hop', 'phonk', 'drum and bass', 'chill', 'synthwave', 'jazz', 'house', 'ambient', 'remix', 'lofi']
+
   return (
-    <section className="tracklist explore">
-      <div className="ph-aurora explore-aurora" />
+    <section className={`tracklist explore${phone ? ' mex-page' : ''}`}>
+      {phone ? (
+        <div className="mex-head">
+          <div className="mex-aurora" aria-hidden="true" />
+          <div className="mex-title-wrap">
+            <h1 className="ex-title">{t('explore')}</h1>
+            <p className="ex-sub">{mode === 'lyrics' ? t('lyricSearchHint') : t('exploreSub')}</p>
+          </div>
 
-      <div className="ex-hero">
-        <div className="ex-badge">
-          {searchSource === 'yandex' ? (
-            <YandexIcon size={16} />
-          ) : searchSource === 'youtube' ? (
-            <YouTubeMusicIcon size={16} />
-          ) : searchSource === 'spotify' ? (
-            <SpotifyIcon size={16} />
-          ) : (
-            <SoundCloudIcon size={16} />
-          )}
-          <span>Powered by {providerName}</span>
-        </div>
-        <h1 className="ex-title">{t('explore')}</h1>
-        <p className="ex-sub">{mode === 'lyrics' ? t('lyricSearchHint') : t('exploreSub')}</p>
-
-        <div className="ex-modes">
-          <button
-            className={`ex-mode ${mode === 'tracks' ? 'active' : ''}`}
-            onClick={() => setMode('tracks')}
-          >
-            {t('searchModeTracks')}
-          </button>
-          <button
-            className={`ex-mode ${mode === 'lyrics' ? 'active' : ''}`}
-            onClick={() => setMode('lyrics')}
-          >
-            {t('searchModeLyrics')}
-          </button>
-        </div>
-
-        {/* Smart availability: in auto mode the app picks a reachable source
-            itself; the pill just reports which one is live and offers a manual
-            override. Toggling a source off pins it (manual mode). */}
-        <div className="ex-source">
-          <button
-            className={`ex-source-auto ${autoSource ? 'active' : ''}`}
-            onClick={() => setAutoSource(!autoSource)}
-            title={autoSource ? t('sourceAutoOnHint') : t('sourceAutoOffHint')}
-          >
-            <AutopilotIcon size={14} />
-            {t('sourceAuto')}
-          </button>
-          <button
-            className={`ex-source-btn ${
-              !autoSource && searchSource === 'soundcloud' ? 'active' : ''
-            } ${!scReachable ? 'down' : ''}`}
-            onClick={() => chooseSource('soundcloud')}
-            title={scReachable ? 'SoundCloud' : t('sourceUnreachable')}
-          >
-            <SoundCloudIcon size={15} />
-            SoundCloud
-            {!scReachable && <span className="ex-source-dot" />}
-          </button>
-          <button
-            className={`ex-source-btn ${
-              !autoSource && searchSource === 'yandex' ? 'active' : ''
-            } ${!ymReachable ? 'down' : ''}`}
-            onClick={() => chooseSource('yandex')}
-            title={ymReachable ? 'Yandex Music' : t('sourceUnreachable')}
-          >
-            <YandexIcon size={15} />
-            {t('yandexMusic')}
-            {!ymReachable && <span className="ex-source-dot" />}
-          </button>
-          <button
-            className={`ex-source-btn ${
-              !autoSource && searchSource === 'youtube' ? 'active' : ''
-            } ${!ytmReachable ? 'down' : ''}`}
-            onClick={() => chooseSource('youtube')}
-            title={ytmReachable ? 'YouTube Music' : t('sourceUnreachable')}
-          >
-            <YouTubeMusicIcon size={15} />
-            YouTube Music
-            {!ytmReachable && <span className="ex-source-dot" />}
-          </button>
-          <button
-            className={`ex-source-btn ${
-              !autoSource && searchSource === 'spotify' ? 'active' : ''
-            } ${!spReachable ? 'down' : ''}`}
-            onClick={() => chooseSource('spotify')}
-            title={spReachable ? 'Spotify' : t('sourceUnreachable')}
-          >
-            <SpotifyIcon size={15} />
-            Spotify
-            {!spReachable && <span className="ex-source-dot" />}
-          </button>
-        </div>
-
-        {mode === 'tracks' ? (
-          <>
-            <div className="ex-search">
-              <SearchIcon size={20} />
+          {mode === 'tracks' ? (
+            <div className="mex-search-glass">
+              <SearchIcon size={17} />
               <input
-                autoFocus
+                type="search"
                 placeholder={t('explorePlaceholder')}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
@@ -300,40 +230,298 @@ export function ExplorePage(): JSX.Element {
                   if (e.key === 'Enter') submitSearch(input)
                 }}
               />
+              {input && (
+                <button
+                  type="button"
+                  className="mex-clear-btn"
+                  onClick={() => {
+                    setInput('')
+                    if (searchQuery) runSearch('')
+                  }}
+                  aria-label={t('clear')}
+                >
+                  <CloseIcon size={14} />
+                </button>
+              )}
               <button
-                className="ex-search-btn"
+                type="button"
+                className="mex-go-btn"
                 onClick={() => submitSearch(input)}
                 disabled={!input.trim()}
+                aria-label={t('search')}
               >
-                {t('search')}
+                <SearchIcon size={15} />
+              </button>
+            </div>
+          ) : (
+            <div className="mex-search-glass">
+              <SearchIcon size={17} />
+              <input
+                ref={lyricRef}
+                type="search"
+                placeholder={t('lyricsPlaceholder')}
+                value={lyricInput}
+                onChange={(e) => setLyricInput(e.target.value)}
+              />
+              {lyricLoading && <span className="ex-spinner" />}
+              {lyricInput && !lyricLoading && (
+                <button
+                  type="button"
+                  className="mex-clear-btn"
+                  onClick={() => setLyricInput('')}
+                  aria-label={t('clear')}
+                >
+                  <CloseIcon size={14} />
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="mex-modes">
+            <button
+              type="button"
+              className={`mex-mode-pill ${mode === 'tracks' ? 'active' : ''}`}
+              onClick={() => setMode('tracks')}
+            >
+              <PlayIcon size={15} />
+              <span>{t('searchModeTracks')}</span>
+            </button>
+            <button
+              type="button"
+              className={`mex-mode-pill ${mode === 'lyrics' ? 'active' : ''}`}
+              onClick={() => setMode('lyrics')}
+            >
+              <LyricsIcon size={15} />
+              <span>{t('searchModeLyrics')}</span>
+            </button>
+          </div>
+
+          <div className="mex-sources">
+            <button
+              type="button"
+              className={`mex-src-pill ${autoSource ? 'active' : ''}`}
+              onClick={() => setAutoSource(!autoSource)}
+              title={autoSource ? t('sourceAutoOnHint') : t('sourceAutoOffHint')}
+            >
+              <AutopilotIcon size={18} />
+              <span>{t('sourceAuto')}</span>
+            </button>
+            <button
+              type="button"
+              className={`mex-src-pill ${!autoSource && searchSource === 'youtube' ? 'active' : ''} ${!ytmReachable ? 'down' : ''}`}
+              onClick={() => chooseSource('youtube')}
+            >
+              <RealYouTubeMusicIcon size={20} />
+              <span>YouTube Music</span>
+              {!ytmReachable && <span className="ex-source-dot" />}
+            </button>
+            <button
+              type="button"
+              className={`mex-src-pill ${!autoSource && searchSource === 'spotify' ? 'active' : ''} ${!spReachable ? 'down' : ''}`}
+              onClick={() => chooseSource('spotify')}
+            >
+              <RealSpotifyIcon size={20} />
+              <span>Spotify</span>
+              {!spReachable && <span className="ex-source-dot" />}
+            </button>
+            <button
+              type="button"
+              className={`mex-src-pill ${!autoSource && searchSource === 'yandex' ? 'active' : ''} ${!ymReachable ? 'down' : ''}`}
+              onClick={() => chooseSource('yandex')}
+            >
+              <RealYandexMusicIcon size={20} />
+              <span>{lang === 'ru' ? 'Яндекс' : 'Yandex'}</span>
+              {!ymReachable && <span className="ex-source-dot" />}
+            </button>
+            <button
+              type="button"
+              className={`mex-src-pill ${!autoSource && searchSource === 'soundcloud' ? 'active' : ''} ${!scReachable ? 'down' : ''}`}
+              onClick={() => chooseSource('soundcloud')}
+            >
+              <RealSoundCloudIcon size={20} />
+              <span>SoundCloud</span>
+              {!scReachable && <span className="ex-source-dot" />}
+            </button>
+          </div>
+
+          {mode === 'tracks' && !searchQuery && !searchLoading && !hasTrackResults && (
+            <div className="mex-discover">
+              {searchHistory.length > 0 && (
+                <div className="mex-sec">
+                  <div className="mex-sec-head">
+                    <span>{lang === 'ru' ? 'Недавние запросы' : 'Recent searches'}</span>
+                    <button type="button" className="mex-sec-action" onClick={clearSearchHistory}>
+                      {t('clear')}
+                    </button>
+                  </div>
+                  <div className="mex-history-row">
+                    {searchHistory.slice(0, 8).map((q) => (
+                      <button key={q} type="button" className="mex-history-chip" onClick={() => submitSearch(q)}>
+                        <ClockIcon size={13} />
+                        <span>{q}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="mex-sec">
+                <div className="mex-sec-head">
+                  <span>{lang === 'ru' ? 'Популярные запросы' : 'Popular searches'}</span>
+                </div>
+                <div className="mex-tags-row">
+                  {POPULAR_QUERIES.map((g) => (
+                    <button key={g} type="button" className="mex-tag-pill" onClick={() => submitSearch(g)}>
+                      {g}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="ph-aurora explore-aurora" />
+
+          <div className="ex-hero">
+            <div className="ex-badge">
+              {searchSource === 'yandex' ? (
+                <YandexIcon size={16} />
+              ) : searchSource === 'youtube' ? (
+                <YouTubeMusicIcon size={16} />
+              ) : searchSource === 'spotify' ? (
+                <SpotifyIcon size={16} />
+              ) : (
+                <SoundCloudIcon size={16} />
+              )}
+              <span>Powered by {providerName}</span>
+            </div>
+            <h1 className="ex-title">{t('explore')}</h1>
+            <p className="ex-sub">{mode === 'lyrics' ? t('lyricSearchHint') : t('exploreSub')}</p>
+
+            <div className="ex-modes">
+              <button
+                className={`ex-mode ${mode === 'tracks' ? 'active' : ''}`}
+                onClick={() => setMode('tracks')}
+              >
+                {t('searchModeTracks')}
+              </button>
+              <button
+                className={`ex-mode ${mode === 'lyrics' ? 'active' : ''}`}
+                onClick={() => setMode('lyrics')}
+              >
+                {t('searchModeLyrics')}
               </button>
             </div>
 
-            <div className="ex-chips">
-              {GENRES.map((g) => (
-                <button
-                  key={g}
-                  className={`ex-chip ${searchQuery === g ? 'active' : ''}`}
-                  onClick={() => submitSearch(g)}
-                >
-                  {g}
-                </button>
-              ))}
+            {/* Smart availability: in auto mode the app picks a reachable source
+                itself; the pill just reports which one is live and offers a manual
+                override. Toggling a source off pins it (manual mode). */}
+            <div className="ex-source">
+              <button
+                className={`ex-source-auto ${autoSource ? 'active' : ''}`}
+                onClick={() => setAutoSource(!autoSource)}
+                title={autoSource ? t('sourceAutoOnHint') : t('sourceAutoOffHint')}
+              >
+                <AutopilotIcon size={14} />
+                {t('sourceAuto')}
+              </button>
+              <button
+                className={`ex-source-btn ${
+                  !autoSource && searchSource === 'soundcloud' ? 'active' : ''
+                } ${!scReachable ? 'down' : ''}`}
+                onClick={() => chooseSource('soundcloud')}
+                title={scReachable ? 'SoundCloud' : t('sourceUnreachable')}
+              >
+                <SoundCloudIcon size={15} />
+                SoundCloud
+                {!scReachable && <span className="ex-source-dot" />}
+              </button>
+              <button
+                className={`ex-source-btn ${
+                  !autoSource && searchSource === 'yandex' ? 'active' : ''
+                } ${!ymReachable ? 'down' : ''}`}
+                onClick={() => chooseSource('yandex')}
+                title={ymReachable ? 'Yandex Music' : t('sourceUnreachable')}
+              >
+                <YandexIcon size={15} />
+                {t('yandexMusic')}
+                {!ymReachable && <span className="ex-source-dot" />}
+              </button>
+              <button
+                className={`ex-source-btn ${
+                  !autoSource && searchSource === 'youtube' ? 'active' : ''
+                } ${!ytmReachable ? 'down' : ''}`}
+                onClick={() => chooseSource('youtube')}
+                title={ytmReachable ? 'YouTube Music' : t('sourceUnreachable')}
+              >
+                <YouTubeMusicIcon size={15} />
+                YouTube Music
+                {!ytmReachable && <span className="ex-source-dot" />}
+              </button>
+              <button
+                className={`ex-source-btn ${
+                  !autoSource && searchSource === 'spotify' ? 'active' : ''
+                } ${!spReachable ? 'down' : ''}`}
+                onClick={() => chooseSource('spotify')}
+                title={spReachable ? 'Spotify' : t('sourceUnreachable')}
+              >
+                <SpotifyIcon size={15} />
+                Spotify
+                {!spReachable && <span className="ex-source-dot" />}
+              </button>
             </div>
-          </>
-        ) : (
-          <div className="ex-search">
-            <SearchIcon size={20} />
-            <input
-              ref={lyricRef}
-              placeholder={t('lyricsPlaceholder')}
-              value={lyricInput}
-              onChange={(e) => setLyricInput(e.target.value)}
-            />
-            {lyricLoading && <span className="ex-spinner" />}
+
+            {mode === 'tracks' ? (
+              <>
+                <div className="ex-search">
+                  <SearchIcon size={20} />
+                  <input
+                    autoFocus
+                    placeholder={t('explorePlaceholder')}
+                    value={input}
+                    onChange={(e) => setInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') submitSearch(input)
+                    }}
+                  />
+                  <button
+                    className="ex-search-btn"
+                    onClick={() => submitSearch(input)}
+                    disabled={!input.trim()}
+                  >
+                    {t('search')}
+                  </button>
+                </div>
+
+                <div className="ex-chips">
+                  {GENRES.map((g) => (
+                    <button
+                      key={g}
+                      className={`ex-chip ${searchQuery === g ? 'active' : ''}`}
+                      onClick={() => submitSearch(g)}
+                    >
+                      {g}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <div className="ex-search">
+                <SearchIcon size={20} />
+                <input
+                  ref={lyricRef}
+                  placeholder={t('lyricsPlaceholder')}
+                  value={lyricInput}
+                  onChange={(e) => setLyricInput(e.target.value)}
+                />
+                {lyricLoading && <span className="ex-spinner" />}
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        </>
+      )}
 
       {/* ---------- Tracks mode results ---------- */}
       {mode === 'tracks' && (

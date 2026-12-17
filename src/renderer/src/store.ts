@@ -129,6 +129,7 @@ export interface Mix {
  */
 export type NavEntry =
   | { kind: 'source'; source: Source }
+  | { kind: 'library'; focus: LibraryFocus | null }
   | { kind: 'playlist'; id: string }
   | { kind: 'info'; service: InfoService }
   | { kind: 'artist'; artist: Artist }
@@ -1770,6 +1771,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
   /** Where we are now, in the form its opener would take. */
   function currentNav(): NavEntry {
     const s = get()
+    if (s.source === 'library') {
+      return { kind: 'library', focus: s.libraryFocus ?? null }
+    }
     if (s.source === 'playlist' && s.selectedPlaylistId)
       return { kind: 'playlist', id: s.selectedPlaylistId }
     if (s.source === 'info') return { kind: 'info', service: s.infoService }
@@ -1782,6 +1786,11 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
   function sameNav(a: NavEntry, b: NavEntry): boolean {
     if (a.kind === 'source' && b.kind === 'source') return a.source === b.source
+    if (a.kind === 'library' && b.kind === 'library') {
+      const aProv = a.focus && 'provider' in a.focus ? (a.focus.provider ?? null) : null
+      const bProv = b.focus && 'provider' in b.focus ? (b.focus.provider ?? null) : null
+      return (a.focus?.kind ?? null) === (b.focus?.kind ?? null) && aProv === bProv
+    }
     if (a.kind === 'playlist' && b.kind === 'playlist') return a.id === b.id
     if (a.kind === 'info' && b.kind === 'info') return a.service === b.service
     if (a.kind === 'artist' && b.kind === 'artist') return a.artist.id === b.artist.id
@@ -1807,6 +1816,14 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const a = ROOT_TAB_ORDER[from.source]
       const b = ROOT_TAB_ORDER[target.source]
       if (a !== undefined && b !== undefined && b < a) navDirection = 'pop'
+    } else if (from.kind === 'library' && target.kind === 'source') {
+      const b = ROOT_TAB_ORDER[target.source]
+      if (b !== undefined && b < 1) navDirection = 'pop'
+    } else if (from.kind === 'source' && target.kind === 'library') {
+      const a = ROOT_TAB_ORDER[from.source]
+      if (a !== undefined && 1 < a) navDirection = 'pop'
+    } else if (from.kind === 'library' && target.kind === 'library' && from.focus && !target.focus) {
+      navDirection = 'pop'
     }
     set({ navBack: [...get().navBack, from].slice(-NAV_MAX), navDirection })
   }
@@ -2385,12 +2402,12 @@ export const usePlayer = create<PlayerState>((set, get) => {
     crossfadeSec: Math.min(12, Math.max(0, readNum('lp.crossfadeSec', 0))),
 
     setSource(source) {
-      pushNav({ kind: 'source', source })
+      pushNav(source === 'library' ? { kind: 'library', focus: null } : { kind: 'source', source })
       set(source === 'library' ? { source, libraryFocus: null } : { source })
     },
 
     openLibrary(focus = null) {
-      pushNav({ kind: 'source', source: 'library' })
+      pushNav({ kind: 'library', focus: focus ?? null })
       set({ source: 'library', libraryFocus: focus ?? null })
     },
 
@@ -2402,6 +2419,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       navRestoring = true
       try {
         if (entry.kind === 'source') get().setSource(entry.source)
+        else if (entry.kind === 'library') get().openLibrary(entry.focus)
         else if (entry.kind === 'playlist') get().openPlaylist(entry.id)
         else if (entry.kind === 'info') get().openInfo(entry.service)
         else if (entry.kind === 'artist') void get().openArtist(entry.artist)

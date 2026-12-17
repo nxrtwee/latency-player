@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { usePlayer } from '../store'
-import { MoreIcon, QueueIcon, PlusIcon } from './Icons'
+import { MoreIcon, QueueIcon, PlusIcon, CloseIcon } from './Icons'
 import { useT } from '../i18n'
+import { isMobileShell } from '../mobileChrome'
 import type { Track } from '@shared/types'
 
 /**
@@ -20,6 +22,7 @@ export function ListMenu({ tracks }: { tracks: Track[] }): JSX.Element {
   const [view, setView] = useState<'root' | 'playlists'>('root')
   const [name, setName] = useState('')
   const ref = useRef<HTMLDivElement>(null)
+  const phone = isMobileShell()
 
   useEffect(() => {
     if (!open) return
@@ -68,56 +71,134 @@ export function ListMenu({ tracks }: { tracks: Track[] }): JSX.Element {
         <MoreIcon size={18} />
       </button>
 
-      {open && (
-        <div className="pl-popover lm-popover" onClick={(e) => e.stopPropagation()}>
-          {view === 'root' ? (
-            <div className="pl-popover-list">
-              <button
-                className="pl-option lm-action"
-                onClick={() => {
-                  enqueue(tracks)
+      {open &&
+        (phone
+          ? createPortal(
+              <div
+                className="mlist-sheet-backdrop"
+                onClick={(e) => {
+                  e.stopPropagation()
                   setOpen(false)
                 }}
               >
-                <QueueIcon size={16} />
-                <span className="pl-option-name">{t('addAllToQueue')}</span>
-              </button>
-              <button className="pl-option lm-action" onClick={() => setView('playlists')}>
-                <PlusIcon size={16} />
-                <span className="pl-option-name">{t('addAllToPlaylist')}</span>
-                <span className="lm-chevron">›</span>
-              </button>
-            </div>
-          ) : (
-            <>
-              <button className="pl-popover-head lm-back" onClick={() => setView('root')}>
-                ‹ {t('addAllToPlaylist')}
-              </button>
-              <div className="pl-popover-list">
-                {playlists.length === 0 && <div className="pl-empty">{t('noPlaylistsYet')}</div>}
-                {playlists.map((pl) => (
-                  <button key={pl.id} className="pl-option" onClick={() => addAll(pl.id)}>
-                    <span className="pl-option-name">{pl.name}</span>
-                  </button>
-                ))}
+                <div className="mlist-sheet" onClick={(e) => e.stopPropagation()}>
+                  <div className="mlist-sheet-head">
+                    <span>{t('moreActions')}</span>
+                    <button
+                      type="button"
+                      className="mlist-sheet-close"
+                      onClick={() => setOpen(false)}
+                      aria-label={t('close')}
+                    >
+                      <CloseIcon size={18} />
+                    </button>
+                  </div>
+
+                  <div className="mlist-sheet-actions">
+                    <button
+                      type="button"
+                      className="mlist-sheet-row"
+                      onClick={() => {
+                        enqueue(tracks)
+                        setOpen(false)
+                      }}
+                    >
+                      <QueueIcon size={16} />
+                      <span>{t('addAllToQueue')}</span>
+                    </button>
+                  </div>
+
+                  <div className="mlist-sheet-subhead">{t('addAllToPlaylist')}</div>
+                  <div className="mlist-sheet-list">
+                    {playlists.length === 0 && (
+                      <div className="mlist-sheet-empty">{t('noPlaylistsYet')}</div>
+                    )}
+                    {playlists.map((pl) => (
+                      <button
+                        key={pl.id}
+                        type="button"
+                        className="mlist-sheet-row"
+                        onClick={() => void addAll(pl.id)}
+                      >
+                        <PlusIcon size={15} />
+                        <span className="mlist-sheet-pl-name">{pl.name}</span>
+                        <small>{pl.tracks.length}</small>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="mlist-sheet-create">
+                    <input
+                      type="text"
+                      placeholder={t('newPlaylistPh')}
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void createAndAddAll()
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void createAndAddAll()}
+                      disabled={!name.trim()}
+                    >
+                      {t('add')}
+                    </button>
+                  </div>
+                </div>
+              </div>,
+              document.body
+            )
+          : (
+              <div className="pl-popover lm-popover" onClick={(e) => e.stopPropagation()}>
+                {view === 'root' ? (
+                  <div className="pl-popover-list">
+                    <button
+                      className="pl-option lm-action"
+                      onClick={() => {
+                        enqueue(tracks)
+                        setOpen(false)
+                      }}
+                    >
+                      <QueueIcon size={16} />
+                      <span className="pl-option-name">{t('addAllToQueue')}</span>
+                    </button>
+                    <button className="pl-option lm-action" onClick={() => setView('playlists')}>
+                      <PlusIcon size={16} />
+                      <span className="pl-option-name">{t('addAllToPlaylist')}</span>
+                      <span className="lm-chevron">›</span>
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <button className="pl-popover-head lm-back" onClick={() => setView('root')}>
+                      ‹ {t('addAllToPlaylist')}
+                    </button>
+                    <div className="pl-popover-list">
+                      {playlists.length === 0 && <div className="pl-empty">{t('noPlaylistsYet')}</div>}
+                      {playlists.map((pl) => (
+                        <button key={pl.id} className="pl-option" onClick={() => addAll(pl.id)}>
+                          <span className="pl-option-name">{pl.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="pl-create">
+                      <input
+                        placeholder={t('newPlaylistPh')}
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') createAndAddAll()
+                        }}
+                      />
+                      <button onClick={createAndAddAll} disabled={!name.trim()}>
+                        {t('add')}
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
-              <div className="pl-create">
-                <input
-                  placeholder={t('newPlaylistPh')}
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') createAndAddAll()
-                  }}
-                />
-                <button onClick={createAndAddAll} disabled={!name.trim()}>
-                  {t('add')}
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      )}
+            ))}
     </div>
   )
 }
