@@ -14,8 +14,9 @@ on:
 
 jobs:
   build-ipa:
-    # macos-26 ships Xcode 26.x (iOS 26 SDK for native Liquid Glass UIGlassEffect).
-    runs-on: macos-26
+    # macos-26-intel ships Xcode 26.x (iOS 26 SDK for native Liquid Glass UIGlassEffect)
+    # without the macOS arm64 pool queue congestion.
+    runs-on: macos-26-intel
     timeout-minutes: 40
 
     steps:
