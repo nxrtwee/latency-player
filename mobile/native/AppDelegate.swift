@@ -3783,7 +3783,7 @@ final class NativeCapsuleTabBar: UIView {
         )
     }
 
-    private static func color(fromHex hex: String) -> UIColor? {
+    static func color(fromHex hex: String) -> UIColor? {
         return parseHexColor(hex)
     }
 
