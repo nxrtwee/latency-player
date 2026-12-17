@@ -57,66 +57,28 @@ function createNativeYt(
     const preErr = `YouTube Music: ${reason instanceof Error ? reason.message : String(reason)}`
     const webUnsubs: (() => void)[] = []
     let webDestroyed = false
-    let promoted: ReturnType<typeof createNativeAudio> | null = null
-    const promoUnsubs: (() => void)[] = []
 
     const applyWebVol = (): void => {
       if (webDestroyed) return
-      if (promoted) {
-        promoted.setVolume(vol)
-        promoted.setFade(fadeVal)
-        return
-      }
       postNativeMessage({ action: 'ytmWebVolume', id: fallbackId, volume: Math.max(0, Math.min(1, vol * fadeVal)) })
     }
 
     webUnsubs.push(
-      onNativeGlobal('ytmWebStreamFound', (d) => {
-        if (webDestroyed || promoted || d?._id !== fallbackId || typeof d.url !== 'string') return
-        const p = createNativeAudio()
-        if (!p) return
-        promoted = p
-        for (const u of webUnsubs) u()
-        webUnsubs.length = 0
-        postNativeMessage({ action: 'ytmWebDestroy', id: fallbackId })
-        promoUnsubs.push(
-          p.on('timeUpdate', (td) => {
-            if (webDestroyed) return
-            const pos = td?.position as number | undefined
-            if (typeof pos === 'number' && pos >= 0) cb.onTime(pos)
-            if (!hasMetaDuration) {
-              const dur = td?.duration as number | undefined
-              if (typeof dur === 'number' && dur > 0) cb.onDuration(dur)
-            }
-          }),
-          p.on('ended', () => { if (!webDestroyed) cb.onEnded() }),
-          p.on('playingChange', (pd) => { if (!webDestroyed) cb.onPlayingChange(pd?.playing === true) }),
-          p.on('nativeError', (ed) => { if (!webDestroyed) cb.onError(`iOS audio: ${ed?.message ?? 'playback failed'}`) })
-        )
-        p.setVolume(vol)
-        p.setFade(fadeVal)
-        p.setSpeed(normalizeSpeed(speedVal))
-        void p.load(d.url).then(() => {
-          if (webDestroyed) return
-          if (pendingSeek != null && pendingSeek > 0) p.seek(pendingSeek)
-          if (wantPlay) p.play()
-        })
-      }),
       onNativeGlobal('ytmWebTime', (d) => {
-        if (webDestroyed || promoted || d?._id !== fallbackId) return
+        if (webDestroyed || d?._id !== fallbackId) return
         if (typeof d.position === 'number' && d.position >= 0) cb.onTime(d.position)
         if (!hasMetaDuration && typeof d.duration === 'number' && d.duration > 0) cb.onDuration(d.duration)
       }),
       onNativeGlobal('ytmWebPlaying', (d) => {
-        if (webDestroyed || promoted || d?._id !== fallbackId) return
+        if (webDestroyed || d?._id !== fallbackId) return
         cb.onPlayingChange(d.playing === true)
       }),
       onNativeGlobal('ytmWebEnded', (d) => {
-        if (webDestroyed || promoted || d?._id !== fallbackId) return
+        if (webDestroyed || d?._id !== fallbackId) return
         cb.onEnded()
       }),
       onNativeGlobal('ytmWebError', (d) => {
-        if (webDestroyed || promoted || d?._id !== fallbackId) return
+        if (webDestroyed || d?._id !== fallbackId) return
         cb.onError((d.message as string) || preErr)
       })
     )
@@ -125,18 +87,15 @@ function createNativeYt(
       canOverlap: false,
       play: () => {
         wantPlay = true
-        if (promoted) promoted.play()
-        else postNativeMessage({ action: 'ytmWebPlay', id: fallbackId })
+        postNativeMessage({ action: 'ytmWebPlay', id: fallbackId })
       },
       pause: () => {
         wantPlay = false
-        if (promoted) promoted.pause()
-        else postNativeMessage({ action: 'ytmWebPause', id: fallbackId })
+        postNativeMessage({ action: 'ytmWebPause', id: fallbackId })
       },
       seek: (sec: number) => {
         pendingSeek = sec
-        if (promoted) promoted.seek(sec)
-        else postNativeMessage({ action: 'ytmWebSeek', id: fallbackId, time: sec })
+        postNativeMessage({ action: 'ytmWebSeek', id: fallbackId, time: sec })
       },
       setVolume: (v: number) => {
         vol = v
@@ -149,17 +108,11 @@ function createNativeYt(
       },
       setSpeed: (speed: number) => {
         speedVal = normalizeSpeed(speed)
-        if (promoted) promoted.setSpeed(speedVal)
-        else postNativeMessage({ action: 'ytmWebSpeed', id: fallbackId, speed: speedVal })
+        postNativeMessage({ action: 'ytmWebSpeed', id: fallbackId, speed: speedVal })
       },
       destroy: () => {
         webDestroyed = true
         for (const u of webUnsubs) u()
-        for (const u of promoUnsubs) u()
-        if (promoted) {
-          promoted.destroy()
-          promoted = null
-        }
         postNativeMessage({ action: 'ytmWebDestroy', id: fallbackId })
       }
     }

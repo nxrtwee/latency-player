@@ -487,6 +487,38 @@ export async function artistTracks(artistId: string): Promise<Track[]> {
       out.push(tr)
     }
   }
+
+  const albumGroups = [
+    ...(au.discography?.albums?.items || []),
+    ...(au.discography?.popularReleasesAlbums?.items || []),
+    ...(au.discography?.singles?.items || [])
+  ]
+  const candidateIds: string[] = []
+  const seenAlb = new Set<string>()
+  for (const g of albumGroups) {
+    const rels: AnyObj[] = g?.releases?.items || [g]
+    for (const r of rels) {
+      const aid = bareId(r?.uri || r?.id)
+      if (aid && !seenAlb.has(aid)) {
+        seenAlb.add(aid)
+        candidateIds.push(aid)
+        if (candidateIds.length >= 4) break
+      }
+    }
+    if (candidateIds.length >= 4) break
+  }
+
+  if (candidateIds.length > 0) {
+    const extra = await Promise.all(candidateIds.map((aid) => albumTracks(aid, 'album').catch(() => [])))
+    for (const list of extra) {
+      for (const tr of list) {
+        if (!seen.has(tr.id)) {
+          seen.add(tr.id)
+          out.push(tr)
+        }
+      }
+    }
+  }
   return out
 }
 

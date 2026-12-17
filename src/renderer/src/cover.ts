@@ -2,6 +2,7 @@ import { useEffect, useState, type SyntheticEvent } from 'react'
 import { usePlayer } from './store'
 import type { CoverFallbackRequest, ProviderId, Track } from '@shared/types'
 import {
+  evictCachedCoverByBlobUrl,
   getCachedCoverSync,
   isCacheableUrl,
   resolveOrCacheCover,
@@ -286,6 +287,15 @@ export function handleCoverError(
   if (step === 'ym') {
     img.style.display = 'none'
     return
+  }
+
+  if (src.startsWith('blob:')) {
+    const orig = evictCachedCoverByBlobUrl(src)
+    if (orig) {
+      img.dataset.fbStep = '0'
+      img.src = orig
+      return
+    }
   }
 
   const isSpImg = isSpotifyImageSource(src, hint)

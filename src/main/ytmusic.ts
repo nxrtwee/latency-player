@@ -726,7 +726,8 @@ export async function getArtist(artistId: string): Promise<Artist | null> {
 async function fetchPlaylistShelfTracks(
   browseId: string,
   params?: string,
-  max = 200
+  max = 200,
+  fallbackArtists?: { id?: string; name: string }[]
 ): Promise<Track[]> {
   const data = await ytmPost('browse', params ? { browseId, params } : { browseId })
   const out: Track[] = []
@@ -734,7 +735,7 @@ async function fetchPlaylistShelfTracks(
 
   const collect = (items: AnyObj[]): void => {
     for (const it of items) {
-      const t = parseResponsiveTrack(it.musicResponsiveListItemRenderer)
+      const t = parseResponsiveTrack(it.musicResponsiveListItemRenderer, fallbackArtists)
       if (t && !seen.has(t.id)) {
         seen.add(t.id)
         out.push(t)
@@ -786,6 +787,46 @@ async function fetchPlaylistShelfTracks(
   return out.slice(0, max)
 }
 
+async function enrichMissingDurations(tracks: Track[], artistId: string): Promise<Track[]> {
+  if (!tracks.some((t) => !t.durationSec)) return tracks
+  const durMap = new Map<string, number>()
+  try {
+    const albums = await getArtistAlbums(artistId)
+    const lists = await Promise.all(albums.slice(0, 3).map((al) => getAlbumTracks(al.id).catch(() => [])))
+    for (const list of lists) {
+      for (const t of list) {
+        if (t.durationSec && t.durationSec > 0) durMap.set(t.uri, t.durationSec)
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  const missing = tracks.filter((t) => !t.durationSec && !durMap.has(t.uri)).slice(0, 5)
+  if (missing.length > 0) {
+    await Promise.all(
+      missing.map(async (t) => {
+        try {
+          const d = await ytmPost('next', { videoId: t.uri, isAudioOnly: true })
+          const contents: AnyObj[] =
+            d?.contents?.singleColumnMusicWatchNextResultsRenderer?.tabbedRenderer
+              ?.watchNextTabbedResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.musicQueueRenderer
+              ?.content?.playlistPanelRenderer?.contents || []
+          for (const item of contents) {
+            const p = item.playlistPanelVideoRenderer
+            if (p?.videoId === t.uri) {
+              const sec = parseDurationSec(runsText(p.lengthText?.runs))
+              if (sec && sec > 0) durMap.set(t.uri, sec)
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+      })
+    )
+  }
+  return tracks.map((t) => (!t.durationSec && durMap.has(t.uri) ? { ...t, durationSec: durMap.get(t.uri) } : t))
+}
+
 export async function getArtistTracks(artistId: string, max = 200): Promise<Track[]> {
   const data = await browseArtist(artistId)
   const sections: AnyObj[] =
@@ -795,24 +836,27 @@ export async function getArtistTracks(artistId: string, max = 200): Promise<Trac
   const songsShelf = sections.find((s) => s.musicShelfRenderer)?.musicShelfRenderer
   if (!songsShelf) return []
 
-  const more = songsShelf.bottomEndpoint?.browseEndpoint
-  if (more?.browseId) {
-    try {
-      const full = await fetchPlaylistShelfTracks(more.browseId, more.params, max)
-      if (full.length > 0) return full
-    } catch {
-      /* fall back to top songs shelf */
-    }
-  }
-
   const hdr =
     data?.header?.musicImmersiveHeaderRenderer || data?.header?.musicVisualHeaderRenderer
   const artistName = cleanArtistName(runsText(hdr?.title?.runs))
   const fallbackArtists = artistName ? [{ id: artistId, name: artistName }] : undefined
 
-  return (songsShelf.contents || [])
+  const more =
+    songsShelf.bottomEndpoint?.browseEndpoint ||
+    songsShelf.title?.runs?.[0]?.navigationEndpoint?.browseEndpoint
+  if (more?.browseId) {
+    try {
+      const full = await fetchPlaylistShelfTracks(more.browseId, more.params, max, fallbackArtists)
+      if (full.length > 0) return await enrichMissingDurations(full, artistId)
+    } catch {
+      /* fall back to top songs shelf */
+    }
+  }
+
+  const inline = (songsShelf.contents || [])
     .map((it: AnyObj) => parseResponsiveTrack(it.musicResponsiveListItemRenderer, fallbackArtists))
     .filter((t: Track | null): t is Track => t !== null)
+  return await enrichMissingDurations(inline, artistId)
 }
 
 export async function getArtistAlbums(artistId: string): Promise<Album[]> {

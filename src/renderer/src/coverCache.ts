@@ -128,6 +128,30 @@ export function getCachedCoverSync(url?: string): string | undefined {
   return memBlobUrls.get(url)
 }
 
+export function evictCachedCoverByBlobUrl(objUrl: string): string | undefined {
+  for (const [origUrl, blobUrl] of memBlobUrls.entries()) {
+    if (blobUrl === objUrl) {
+      memBlobUrls.delete(origUrl)
+      knownMissing.add(origUrl)
+      try {
+        URL.revokeObjectURL(objUrl)
+      } catch {
+        /* ignore */
+      }
+      void openDb().then((db) => {
+        if (!db) return
+        try {
+          db.transaction(STORE_NAME, 'readwrite').objectStore(STORE_NAME).delete(origUrl)
+        } catch {
+          /* ignore */
+        }
+      })
+      return origUrl
+    }
+  }
+  return undefined
+}
+
 async function readFromIdb(url: string): Promise<string | null> {
   const mem = memBlobUrls.get(url)
   if (mem) return mem
@@ -281,15 +305,6 @@ async function trimIfNeeded(db: IDBDatabase): Promise<void> {
     for (const item of entries) {
       if (count <= MAX_ENTRIES * 0.85 && totalBytes <= MAX_BYTES * 0.85) break
       store.delete(item.url)
-      const mem = memBlobUrls.get(item.url)
-      if (mem) {
-        memBlobUrls.delete(item.url)
-        try {
-          URL.revokeObjectURL(mem)
-        } catch {
-          /* ignore */
-        }
-      }
       count--
       totalBytes -= item.size
     }

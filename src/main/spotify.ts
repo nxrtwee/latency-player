@@ -708,10 +708,11 @@ export async function artistTracks(artistId: string): Promise<Track[]> {
     }
   }
 
-  // Enrich with tracks from the artist's latest/popular albums so the page is full-featured
+  // Enrich with tracks from the artist's albums/releases so the page is full-featured
   const albumGroups = [
+    ...(au.discography?.albums?.items || []),
     ...(au.discography?.popularReleasesAlbums?.items || []),
-    ...(au.discography?.albums?.items || [])
+    ...(au.discography?.singles?.items || [])
   ]
   const candidateIds: string[] = []
   const seenAlb = new Set<string>()
@@ -722,10 +723,10 @@ export async function artistTracks(artistId: string): Promise<Track[]> {
       if (aid && !seenAlb.has(aid)) {
         seenAlb.add(aid)
         candidateIds.push(aid)
-        if (candidateIds.length >= 2) break
+        if (candidateIds.length >= 4) break
       }
     }
-    if (candidateIds.length >= 2) break
+    if (candidateIds.length >= 4) break
   }
 
   if (candidateIds.length > 0) {

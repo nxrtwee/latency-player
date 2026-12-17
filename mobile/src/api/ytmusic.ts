@@ -468,7 +468,111 @@ export async function getTrackArtist(videoId: string): Promise<Artist | null> {
   }
 }
 
-export async function getArtistTracks(artistId: string, limit = 50): Promise<Track[]> {
+async function fetchArtistPlaylistShelf(
+  browseId: string,
+  params?: string,
+  fallback?: { id?: string; name: string }[],
+  limit = 150
+): Promise<Track[]> {
+  const pl = await ytmPost('browse', params ? { browseId, params } : { browseId })
+  const out: Track[] = []
+  const seen = new Set<string>()
+
+  const collect = (items: AnyObj[]): void => {
+    for (const it of items) {
+      const t = parseResponsiveTrack(it.musicResponsiveListItemRenderer, fallback)
+      if (t && !seen.has(t.id)) {
+        seen.add(t.id)
+        out.push(t)
+      }
+    }
+  }
+
+  const singleSec: AnyObj[] =
+    pl?.contents?.singleColumnBrowseResultsRenderer?.tabs?.[0]?.tabRenderer?.content
+      ?.sectionListRenderer?.contents || []
+  const twoColSec: AnyObj[] =
+    pl?.contents?.twoColumnBrowseResultsRenderer?.secondaryContents?.sectionListRenderer
+      ?.contents || []
+
+  let shelf: AnyObj | undefined
+  for (const ps of [...singleSec, ...twoColSec]) {
+    if (ps.musicPlaylistShelfRenderer) {
+      shelf = ps.musicPlaylistShelfRenderer
+      break
+    }
+    if (ps.musicShelfRenderer) {
+      shelf = ps.musicShelfRenderer
+      break
+    }
+  }
+  if (!shelf) return out
+  collect(shelf.contents || [])
+
+  let contToken: string | undefined =
+    shelf.continuations?.[0]?.nextContinuationData?.continuation ||
+    shelf.contents?.find((x: AnyObj) => x.continuationItemRenderer)?.continuationItemRenderer
+      ?.continuationEndpoint?.continuationCommand?.token
+
+  let pages = 0
+  while (contToken && out.length < limit && pages < 4) {
+    pages++
+    try {
+      const cdata = await ytmPost('browse', { continuation: contToken })
+      const cShelf =
+        cdata?.continuationContents?.musicPlaylistShelfContinuation ||
+        cdata?.continuationContents?.musicShelfContinuation
+      if (!cShelf?.contents?.length) break
+      collect(cShelf.contents)
+      contToken = cShelf.continuations?.[0]?.nextContinuationData?.continuation
+    } catch {
+      break
+    }
+  }
+  return out.slice(0, limit)
+}
+
+async function enrichMissingDurations(tracks: Track[], artistId: string): Promise<Track[]> {
+  if (!tracks.some((t) => !t.durationSec)) return tracks
+  const durMap = new Map<string, number>()
+  try {
+    const albums = await getArtistAlbums(artistId, 4)
+    const lists = await Promise.all(albums.slice(0, 3).map((al) => getAlbumTracks(al.id).catch(() => [])))
+    for (const list of lists) {
+      for (const t of list) {
+        if (t.durationSec && t.durationSec > 0) durMap.set(t.uri, t.durationSec)
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  const missing = tracks.filter((t) => !t.durationSec && !durMap.has(t.uri)).slice(0, 5)
+  if (missing.length > 0) {
+    await Promise.all(
+      missing.map(async (t) => {
+        try {
+          const d = await ytmPost('next', { videoId: t.uri, isAudioOnly: true })
+          const contents: AnyObj[] =
+            d?.contents?.singleColumnMusicWatchNextResultsRenderer?.tabbedRenderer
+              ?.watchNextTabbedResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.musicQueueRenderer
+              ?.content?.playlistPanelRenderer?.contents || []
+          for (const item of contents) {
+            const p = item.playlistPanelVideoRenderer
+            if (p?.videoId === t.uri) {
+              const sec = parseDurationSec(runsText(p.lengthText?.runs))
+              if (sec && sec > 0) durMap.set(t.uri, sec)
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+      })
+    )
+  }
+  return tracks.map((t) => (!t.durationSec && durMap.has(t.uri) ? { ...t, durationSec: durMap.get(t.uri) } : t))
+}
+
+export async function getArtistTracks(artistId: string, limit = 150): Promise<Track[]> {
   try {
     const data = await ytmPost('browse', { browseId: artistId })
     const hdr = data?.header?.musicImmersiveHeaderRenderer || data?.header?.musicVisualHeaderRenderer
@@ -480,21 +584,14 @@ export async function getArtistTracks(artistId: string, limit = 50): Promise<Tra
 
     for (const s of sections) {
       const shelf = s.musicShelfRenderer
-      const browseAll = shelf?.bottomEndpoint?.browseEndpoint?.browseId
-      if (browseAll?.startsWith('VL') || browseAll?.startsWith('MPAD')) {
+      const more =
+        shelf?.bottomEndpoint?.browseEndpoint ||
+        shelf?.title?.runs?.[0]?.navigationEndpoint?.browseEndpoint
+      const browseAll = more?.browseId
+      if (browseAll && (browseAll.startsWith('VL') || browseAll.startsWith('MPAD') || browseAll.startsWith('OLAK'))) {
         try {
-          const pl = await ytmPost('browse', { browseId: browseAll })
-          const pSec: AnyObj[] =
-            pl?.contents?.singleColumnBrowseResultsRenderer?.tabs?.[0]?.tabRenderer?.content
-              ?.sectionListRenderer?.contents || []
-          const tracks: Track[] = []
-          for (const ps of pSec) {
-            for (const it of ps.musicPlaylistShelfRenderer?.contents || ps.musicShelfRenderer?.contents || []) {
-              const t = parseResponsiveTrack(it.musicResponsiveListItemRenderer, fallback)
-              if (t) tracks.push(t)
-            }
-          }
-          if (tracks.length > 0) return tracks.slice(0, limit)
+          const full = await fetchArtistPlaylistShelf(browseAll, more?.params, fallback, limit)
+          if (full.length > 0) return await enrichMissingDurations(full, artistId)
         } catch {
           /* fallback to inline shelf */
         }
@@ -508,7 +605,7 @@ export async function getArtistTracks(artistId: string, limit = 50): Promise<Tra
         if (t) out.push(t)
       }
     }
-    return out.slice(0, limit)
+    return await enrichMissingDurations(out.slice(0, limit), artistId)
   } catch {
     return []
   }
