@@ -21,6 +21,15 @@ import {
 } from './preloadCache'
 import { makeupGainDb, DEFAULT_TARGET_LUFS } from '@shared/loudness'
 import {
+  clearCoverCache as clearStoredCoverCache,
+  getCoverCacheScope,
+  setCoverCacheScopePref,
+  setLibraryCoverUrls,
+  warmCoverCache,
+  type CoverCacheScope
+} from './coverCache'
+import { upgradeCoverUrl } from './cover'
+import {
   arrangeRadio,
   gatherCandidates,
   inScope,
@@ -320,6 +329,7 @@ interface PlayerState {
   // Frame-rate cap for the in-app visualizer/animations. 15–120; 120 = uncapped.
   fpsLimit: number
   disableVisualizers: boolean
+  coverCacheScope: CoverCacheScope
   customAccent: string
   customBg: string | null
   // Whether the global custom background is a still image or a video (mp4/webm…).
@@ -545,6 +555,8 @@ interface PlayerState {
   setGraphics: (g: string) => void
   setFpsLimit: (n: number) => void
   setDisableVisualizers: (v: boolean) => void
+  setCoverCacheScope: (scope: CoverCacheScope) => void
+  clearCoverCache: () => Promise<void>
   setCustomAccent: (hex: string) => void
   pickBackground: () => Promise<void>
   pickBackgroundVideo: () => Promise<void>
@@ -1696,8 +1708,34 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
   // O(1) liked lookup for track rows: rebuilt whenever likes/scLikes change so
   // a 300+ liked list doesn't make every row scan the array on each state tick.
-  const syncLikedIds = (): void =>
+  const syncLibraryCovers = (): void => {
+    const st = get()
+    const urls: string[] = []
+    const addUrl = (u?: string): void => {
+      if (!u) return
+      urls.push(u)
+      const up = upgradeCoverUrl(u)
+      if (up && up !== u) urls.push(up)
+    }
+    for (const t of st.likes) addUrl(t.artwork)
+    for (const t of st.scLikes) addUrl(t.artwork)
+    for (const t of st.offlineTracks) addUrl(t.artwork)
+    for (const t of st.tracks) addUrl(t.artwork)
+    for (const m of st.mixes) {
+      addUrl(m.cover)
+      for (const t of m.tracks) addUrl(t.artwork)
+    }
+    for (const p of st.playlists) {
+      addUrl(p.cover)
+      for (const t of p.tracks) addUrl(t.artwork)
+    }
+    setLibraryCoverUrls(urls)
+  }
+
+  const syncLikedIds = (): void => {
     set({ likedIds: new Set([...get().likes, ...get().scLikes].map((t) => t.id)) })
+    syncLibraryCovers()
+  }
 
   /**
    * Which build is writing a likes-sync file. `html.m` is set by
@@ -1819,6 +1857,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
         res.tracks,
         'spotify',
         res.cover
+      )
+      syncLibraryCovers()
+      void warmCoverCache(
+        [res.cover, ...res.tracks.map((t) => upgradeCoverUrl(t.artwork) || t.artwork)].filter(
+          (u): u is string => Boolean(u)
+        ),
+        true
       )
       return created
     },
@@ -2219,6 +2264,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       return Number.isFinite(n) && n >= 15 && n <= 120 ? n : 60
     })(),
     disableVisualizers: localStorage.getItem('lp.disableVisualizers') === '1',
+    coverCacheScope: getCoverCacheScope(),
     customAccent: localStorage.getItem('lp.customAccent') || '#ff2e54',
     customBg: localStorage.getItem('lp.bg'),
     bgKind: (localStorage.getItem('lp.bgKind') as 'image' | 'video') || 'image',
@@ -2381,6 +2427,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     async loadPlaylists() {
       const playlists = await window.api.getPlaylists()
       set({ playlists })
+      syncLibraryCovers()
     },
 
     async createPlaylist(name, originProvider, cover) {
@@ -2571,6 +2618,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
           })
         )
         set({ offlineIds, offlineTracks })
+        syncLibraryCovers()
       } catch {
         /* ignore */
       }
@@ -3452,6 +3500,15 @@ export const usePlayer = create<PlayerState>((set, get) => {
       }
     },
 
+    setCoverCacheScope(scope) {
+      setCoverCacheScopePref(scope)
+      set({ coverCacheScope: scope })
+    },
+
+    async clearCoverCache() {
+      await clearStoredCoverCache()
+    },
+
     setCustomAccent(hex) {
       // Choosing a custom color implies switching to the custom theme.
       set({ customAccent: hex, theme: 'custom' })
@@ -4082,6 +4139,12 @@ export const usePlayer = create<PlayerState>((set, get) => {
         const likes = await window.api.addManyLikes(tracks)
         set({ likes })
         syncLikedIds()
+        void warmCoverCache(
+          tracks
+            .map((t) => upgradeCoverUrl(t.artwork) || t.artwork)
+            .filter((u): u is string => Boolean(u)),
+          true
+        )
         return likes.length - before
       } catch (e) {
         set({ error: `Spotify: ${e instanceof Error ? e.message : String(e)}` })
@@ -4098,6 +4161,12 @@ export const usePlayer = create<PlayerState>((set, get) => {
         const likes = await window.api.addManyLikes(tracks)
         set({ likes })
         syncLikedIds()
+        void warmCoverCache(
+          tracks
+            .map((t) => upgradeCoverUrl(t.artwork) || t.artwork)
+            .filter((u): u is string => Boolean(u)),
+          true
+        )
         return likes.length - before
       } catch (e) {
         set({ error: `Yandex: ${e instanceof Error ? e.message : String(e)}` })
@@ -4114,6 +4183,12 @@ export const usePlayer = create<PlayerState>((set, get) => {
         const likes = await window.api.addManyLikes(tracks)
         set({ likes })
         syncLikedIds()
+        void warmCoverCache(
+          tracks
+            .map((t) => upgradeCoverUrl(t.artwork) || t.artwork)
+            .filter((u): u is string => Boolean(u)),
+          true
+        )
         return likes.length - before
       } catch (e) {
         set({ error: `SoundCloud: ${e instanceof Error ? e.message : String(e)}` })

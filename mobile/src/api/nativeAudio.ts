@@ -104,6 +104,10 @@ export function createNativeAudio(): NativeAudioHandle | null {
     id,
     async load(url: string) {
       if (destroyed) return
+      if (url.startsWith('offline://') || url.startsWith('file://') || url.startsWith('http://127.0.0.1:')) {
+        send({ action: 'load', url })
+        return
+      }
       if (url.startsWith('blob:')) {
         try {
           const resp = await fetch(url)

@@ -6,7 +6,7 @@ import { PlayIcon, ShuffleIcon, ClockIcon, PlusIcon, CheckIcon } from './Icons'
 import { TrackRow } from './TrackRow'
 import { ProviderBadge } from './ProviderBadge'
 import { ListMenu } from './ListMenu'
-import { handleCoverError } from '../cover'
+import { handleCoverError, useCachedCoverUrl } from '../cover'
 
 export function AlbumPage(): JSX.Element {
   const t = useT()
@@ -34,7 +34,8 @@ export function AlbumPage(): JSX.Element {
 
   const totalSec = tracks.reduce((s, tr) => s + (tr.durationSec ?? 0), 0)
   // SoundCloud albums often lack their own cover — fall back to a track's art.
-  const cover = album.cover || tracks.find((tr) => tr.artwork)?.artwork
+  const rawCover = album.cover || tracks.find((tr) => tr.artwork)?.artwork
+  const cover = useCachedCoverUrl(rawCover)
 
   return (
     <section className="tracklist album">

@@ -335,12 +335,17 @@ export function Settings(): JSX.Element {
   const [hwChanged, setHwChanged] = useState(false)
   const clearLyricsCache = usePlayer((s) => s.clearLyricsCache)
   const clearMixesCache = usePlayer((s) => s.clearMixesCache)
+  const coverCacheScope = usePlayer((s) => s.coverCacheScope)
+  const setCoverCacheScope = usePlayer((s) => s.setCoverCacheScope)
+  const clearCoverCache = usePlayer((s) => s.clearCoverCache)
   const lang = usePlayer((s) => s.lang)
   const setLang = usePlayer((s) => s.setLang)
   const t = useT()
 
   const [lyricsCleared, setLyricsCleared] = useState(false)
   const [mixesCleared, setMixesCleared] = useState(false)
+  const [coverCleared, setCoverCleared] = useState(false)
+  const [coverStats, setCoverStats] = useState({ count: 0, bytes: 0 })
   const [pickerOpen, setPickerOpen] = useState(false)
   const bodyRef = useRef<HTMLDivElement>(null)
 
@@ -419,7 +424,11 @@ export function Settings(): JSX.Element {
   const [offlineSize, setOfflineSize] = useState(0)
   useEffect(() => {
     window.api.offlineSize().then(setOfflineSize).catch(() => {})
-  }, [offlineCount])
+    void import('../coverCache')
+      .then((m) => m.getCoverCacheStats())
+      .then(setCoverStats)
+      .catch(() => {})
+  }, [offlineCount, coverCleared])
 
   async function clearOffline(): Promise<void> {
     await window.api.offlineClear()
@@ -1741,6 +1750,48 @@ export function Settings(): JSX.Element {
                 }}
               >
                 {mixesCleared ? t('rebuilt') : t('rebuild')}
+              </button>
+            </div>
+            <div className="set-row">
+              <div>
+                <span className="set-row-title">{t('coverCacheScope')}</span>
+                <span className="set-row-sub">{t('coverCacheScopeSub')}</span>
+              </div>
+              <div className="mix-toggle">
+                <button
+                  className={coverCacheScope === 'all' ? 'active' : ''}
+                  onClick={() => setCoverCacheScope('all')}
+                >
+                  {t('coverCacheAll')}
+                </button>
+                <button
+                  className={coverCacheScope === 'library' ? 'active' : ''}
+                  onClick={() => setCoverCacheScope('library')}
+                >
+                  {t('coverCacheLibrary')}
+                </button>
+              </div>
+            </div>
+            <div className="set-row">
+              <div>
+                <span className="set-row-title">{t('coverCache')}</span>
+                <span className="set-row-sub">
+                  {coverStats.count > 0
+                    ? `${coverStats.count} · ${fmtSize(coverStats.bytes)}`
+                    : t('coverCacheSub')}
+                </span>
+              </div>
+              <button
+                className="sync-btn ghost"
+                disabled={coverStats.count === 0 && !coverCleared}
+                onClick={async () => {
+                  await clearCoverCache()
+                  setCoverStats({ count: 0, bytes: 0 })
+                  setCoverCleared(true)
+                  setTimeout(() => setCoverCleared(false), 1500)
+                }}
+              >
+                {coverCleared ? t('cleared') : t('clearBtn')}
               </button>
             </div>
             <div className="set-row">

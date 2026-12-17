@@ -69,9 +69,13 @@ function createNativeYM(
     .ymResolveStream(track.uri)
     .then((url) => {
       if (destroyed) return
-      native.load(url).then(() => { if (wantPlay && !destroyed) native.play() })
+      return native.load(url).then(() => {
+        if (wantPlay && !destroyed) native.play()
+      })
     })
-    .catch((e) => cb.onError(`Yandex: ${e instanceof Error ? e.message : String(e)}`))
+    .catch((e) => {
+      if (!destroyed) cb.onError(`Yandex: ${e instanceof Error ? e.message : String(e)}`)
+    })
 
   return {
     play: () => { wantPlay = true; native.play() },

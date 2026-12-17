@@ -107,6 +107,81 @@ function bundleWallpapers(): Plugin {
   }
 }
 
+// Strips touch-sticky :hover states by splitting comma-separated selector lists
+// and moving :hover-containing selectors into `@media (hover: hover) and (pointer: fine)`
+// so mobile touch taps/holds never emulate desktop mouse hover highlight.
+function splitSelectorList(sel: string): string[] {
+  const parts: string[] = []
+  let cur = ''
+  let depth = 0
+  let quote: string | null = null
+  for (let i = 0; i < sel.length; i++) {
+    const ch = sel[i]
+    if (quote) {
+      cur += ch
+      if (ch === quote && sel[i - 1] !== '\\') quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      cur += ch
+    } else if (ch === '(' || ch === '[') {
+      depth++
+      cur += ch
+    } else if (ch === ')' || ch === ']') {
+      depth = Math.max(0, depth - 1)
+      cur += ch
+    } else if (ch === ',' && depth === 0) {
+      if (cur.trim()) parts.push(cur.trim())
+      cur = ''
+    } else {
+      cur += ch
+    }
+  }
+  if (cur.trim()) parts.push(cur.trim())
+  return parts
+}
+
+const mobileHoverGuard = {
+  postcssPlugin: 'mobile-hover-guard',
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  Once(root: any, helpers: any) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const targets: any[] = []
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    root.walkRules((rule: any) => {
+      if (!rule.selector || !rule.selector.includes(':hover')) return
+      const p = rule.parent
+      if (p?.type === 'atrule') {
+        if (p.name === 'keyframes' || p.name?.endsWith('-keyframes')) return
+        if (p.name === 'media' && String(p.params || '').includes('hover:')) return
+      }
+      targets.push(rule)
+    })
+
+    for (const rule of targets) {
+      const parts = splitSelectorList(rule.selector)
+      const hoverParts = parts.filter((s) => s.includes(':hover'))
+      const normalParts = parts.filter((s) => !s.includes(':hover'))
+      if (hoverParts.length === 0) continue
+
+      const mediaRule = new helpers.AtRule({
+        name: 'media',
+        params: '(hover: hover) and (pointer: fine)'
+      })
+      const cloned = rule.clone({ selector: hoverParts.join(', ') })
+      mediaRule.append(cloned)
+
+      if (normalParts.length > 0) {
+        rule.selector = normalParts.join(', ')
+        rule.after(mediaRule)
+      } else {
+        rule.replaceWith(mediaRule)
+      }
+    }
+  }
+}
+
 // Mobile target. Runs on the already-installed Vite (no extra npm install needed
 // for browser dev), so the Electron toolchain stays untouched. Reuses the
 // desktop renderer sources via the same @renderer / @shared aliases.
@@ -117,6 +192,11 @@ export default defineConfig({
   root: resolve(__dirname),
   base: './',
   plugins: [react(), scFetchProxy(), bundleWallpapers()],
+  css: {
+    postcss: {
+      plugins: [mobileHoverGuard]
+    }
+  },
   resolve: {
     alias: {
       '@renderer': resolve(__dirname, '../src/renderer/src'),

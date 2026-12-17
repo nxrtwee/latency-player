@@ -508,6 +508,18 @@ const dict: Record<string, { en: string; ru: string }> = {
   storage: { en: 'Storage', ru: 'Хранилище' },
   lyricsCache: { en: 'Lyrics cache', ru: 'Кэш текстов' },
   mixesCache: { en: 'Mixes cache', ru: 'Кэш миксов' },
+  coverCache: { en: 'Cover cache', ru: 'Кэш обложек' },
+  coverCacheSub: {
+    en: 'Caches artwork for tracks, playlists and artists locally.',
+    ru: 'Кэширует обложки треков, плейлистов и артистов локально.'
+  },
+  coverCacheScope: { en: 'Cache artwork from', ru: 'Кэшировать обложки' },
+  coverCacheScopeSub: {
+    en: 'Everywhere or only tracks & playlists in your library.',
+    ru: 'Везде (включая поиск и артистов) или только в медиатеке.'
+  },
+  coverCacheAll: { en: 'Everywhere', ru: 'Везде' },
+  coverCacheLibrary: { en: 'My library only', ru: 'Только медиатека' },
   offlineCache: { en: 'Offline tracks', ru: 'Офлайн-треки' },
   offlineCacheSub: {
     en: 'Downloaded SoundCloud tracks play without internet.',

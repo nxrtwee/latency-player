@@ -95,8 +95,13 @@ export function PlayerDock({ chromeHidden = false }: { chromeHidden?: boolean })
           }
         }
       }
+      const safeNativeCover = cover && !cover.startsWith('blob:') ? cover : ''
       const nativeArt = track
-        ? customCovers[track.id] || offlineArtFileForTrack(track) || cover || track.artwork || ''
+        ? customCovers[track.id] ||
+          offlineArtFileForTrack(track) ||
+          safeNativeCover ||
+          track.artwork ||
+          ''
         : ''
       syncNativeMiniPlayer({
         visible: !chromeHidden,

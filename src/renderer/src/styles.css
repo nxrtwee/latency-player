@@ -7974,6 +7974,9 @@ html[data-win-zoom-low='1'] .np-speed-pill {
   pointer-events: none;
   overflow: hidden;
   background: #06060b;
+  transform: translate3d(0, 0, 0);
+  contain: strict;
+  isolation: isolate;
 }
 
 .dyn-glow-base {
@@ -8083,8 +8086,14 @@ html[data-win-zoom-low='1'] .np-speed-pill {
   }
 }
 
+html[data-theme='dynamic'][data-skin='nextgen'] .app::before {
+  display: none;
+}
+
 html[data-theme='dynamic'][data-skin='nextgen'] .content::before {
-  background: linear-gradient(180deg, rgba(10, 9, 18, 0.28), rgba(6, 6, 11, 0.44));
+  background: linear-gradient(180deg, rgba(10, 9, 18, 0.16), rgba(6, 6, 11, 0.30));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 html:is([data-graphics='optimized'], [data-graphics='performance']) .dyn-glow-orbit {

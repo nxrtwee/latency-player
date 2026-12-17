@@ -70,8 +70,9 @@ export interface OfflineEntry {
   track: Track
   uriKey: string
   path: string
+  hlsDir?: string
   size: number
-  mimeType?: 'audio/mp4' | 'audio/mpeg'
+  mimeType?: 'audio/mp4' | 'audio/mpeg' | 'application/vnd.apple.mpegurl'
   artPath?: string
   artLocal?: string
 }
@@ -79,6 +80,29 @@ export interface OfflineEntry {
 const fs = fsPlugin
 const isHlsUri = (uri: string): boolean => (uri || '').includes('/stream/hls')
 const safeFileKey = (id: string): string => id.replace(/[^a-zA-Z0-9._-]/g, '_')
+
+function looksLikeHtmlOrJson(bytes: Uint8Array): boolean {
+  const n = Math.min(bytes.length, 64)
+  let text = ''
+  for (let i = 0; i < n; i++) text += String.fromCharCode(bytes[i])
+  const t = text.trimStart().toLowerCase()
+  return t.startsWith('<!doctype') || t.startsWith('<html') || t.startsWith('{') || t.startsWith('<?xml')
+}
+
+function detectAudioFormat(bytes: Uint8Array, url: string): { ext: '.mp3' | '.m4a' | '.flac'; mime: 'audio/mpeg' | 'audio/mp4' } {
+  if (bytes.length >= 8) {
+    // MP4/M4A ftyp box at offset 4
+    if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+      return { ext: '.m4a', mime: 'audio/mp4' }
+    }
+    // FLAC header
+    if (bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43) {
+      return { ext: '.flac', mime: 'audio/mp4' }
+    }
+  }
+  if (/\.(m4a|mp4)(\?|$)/i.test(url)) return { ext: '.m4a', mime: 'audio/mp4' }
+  return { ext: '.mp3', mime: 'audio/mpeg' }
+}
 
 function load(): OfflineEntry[] {
   try {
@@ -109,9 +133,22 @@ export function totalBytes(): number {
   return load().reduce((a, e) => a + (e.size || 0), 0)
 }
 
+function segExtensionFromUrl(segUrl: string, fallback: string): string {
+  const clean = segUrl.split('?')[0].toLowerCase()
+  if (clean.endsWith('.m4s')) return '.m4s'
+  if (clean.endsWith('.mp4')) return '.mp4'
+  if (clean.endsWith('.m4a')) return '.m4a'
+  if (clean.endsWith('.ts')) return '.ts'
+  if (clean.endsWith('.aac')) return '.aac'
+  if (clean.endsWith('.mp3')) return '.mp3'
+  return fallback
+}
+
 async function downloadHlsStream(
-  m3u8Url: string
-): Promise<{ bytes: Uint8Array; ext: '.m4a' | '.mp3'; mimeType: 'audio/mp4' | 'audio/mpeg' }> {
+  m3u8Url: string,
+  hlsFolder: string,
+  plugin: NonNullable<ReturnType<typeof fsPlugin>>
+): Promise<{ indexPath: string; size: number }> {
   const res = await netFetch(m3u8Url)
   if (!res.ok) throw new Error(`HLS playlist HTTP ${res.status}`)
   let playlistText = await res.text()
@@ -140,54 +177,116 @@ async function downloadHlsStream(
   }
 
   let initUri: string | null = null
-  const segUris: string[] = []
+  const segItems: { uri: string; inf: string }[] = []
+  let targetDuration = 10
+  let version = 3
+  let pendingInf = '#EXTINF:5.0,'
+
   for (const raw of playlistText.split(/\r?\n/)) {
     const line = raw.trim()
     if (!line) continue
+    if (line.startsWith('#EXT-X-VERSION:')) {
+      const v = Number(line.slice('#EXT-X-VERSION:'.length))
+      if (Number.isFinite(v) && v > 0) version = v
+      continue
+    }
+    if (line.startsWith('#EXT-X-TARGETDURATION:')) {
+      const d = Number(line.slice('#EXT-X-TARGETDURATION:'.length))
+      if (Number.isFinite(d) && d > 0) targetDuration = d
+      continue
+    }
     if (line.startsWith('#EXT-X-MAP:')) {
       const m = line.match(/URI="([^"]+)"/)
       if (m?.[1]) initUri = new URL(m[1], baseUrl).toString()
       continue
     }
+    if (line.startsWith('#EXTINF:')) {
+      pendingInf = line
+      continue
+    }
     if (line.startsWith('#')) continue
-    segUris.push(new URL(line, baseUrl).toString())
+    segItems.push({ uri: new URL(line, baseUrl).toString(), inf: pendingInf })
+    pendingInf = '#EXTINF:5.0,'
   }
-  if (segUris.length === 0) throw new Error('HLS playlist has no segments')
+  if (segItems.length === 0) throw new Error('HLS playlist has no segments')
 
-  const allUrls = initUri ? [initUri, ...segUris] : segUris
-  const parts = new Array<Uint8Array>(allUrls.length)
-  let nextIdx = 0
+  try {
+    await plugin.mkdir({ path: hlsFolder, directory: DIR, recursive: true })
+  } catch {
+    /* exists */
+  }
+
   let totalLen = 0
-  const workers = Math.min(4, allUrls.length)
+  const m3u8Lines: string[] = [
+    '#EXTM3U',
+    `#EXT-X-VERSION:${initUri ? Math.max(version, 7) : version}`,
+    `#EXT-X-TARGETDURATION:${Math.ceil(targetDuration)}`,
+    '#EXT-X-MEDIA-SEQUENCE:0',
+    '#EXT-X-PLAYLIST-TYPE:VOD'
+  ]
+
+  if (initUri) {
+    const initRes = await netFetchBytes(initUri)
+    if (initRes.status >= 400 || initRes.bytes.length === 0) {
+      throw new Error(`HLS init segment HTTP ${initRes.status}`)
+    }
+    const initName = 'init.mp4'
+    await plugin.writeFile({
+      path: `${hlsFolder}/${initName}`,
+      directory: DIR,
+      data: bytesToBase64(initRes.bytes),
+      recursive: true
+    })
+    totalLen += initRes.bytes.length
+    m3u8Lines.push(`#EXT-X-MAP:URI="${initName}"`)
+  }
+
+  const segNames = new Array<string>(segItems.length)
+  let nextIdx = 0
+  const workers = Math.min(4, segItems.length)
+  const defaultExt = initUri ? '.m4s' : '.mp3'
+
   await Promise.all(
     Array.from({ length: workers }, async () => {
       while (true) {
         const i = nextIdx++
-        if (i >= allUrls.length) break
-        const seg = await netFetchBytes(allUrls[i])
+        if (i >= segItems.length) break
+        const seg = await netFetchBytes(segItems[i].uri)
         if (seg.status >= 400 || seg.bytes.length === 0) {
           throw new Error(`HLS segment ${seg.status}`)
         }
-        parts[i] = seg.bytes
+        const firstByte = seg.bytes[0]
+        const fallbackExt = firstByte === 0x47 ? '.ts' : defaultExt
+        const ext = segExtensionFromUrl(segItems[i].uri, fallbackExt)
+        const segName = `seg_${String(i).padStart(4, '0')}${ext}`
+        await plugin.writeFile({
+          path: `${hlsFolder}/${segName}`,
+          directory: DIR,
+          data: bytesToBase64(seg.bytes),
+          recursive: true
+        })
+        segNames[i] = segName
         totalLen += seg.bytes.length
       }
     })
   )
 
-  const merged = new Uint8Array(totalLen)
-  let offset = 0
-  for (const p of parts) {
-    merged.set(p, offset)
-    offset += p.length
+  for (let i = 0; i < segItems.length; i++) {
+    m3u8Lines.push(segItems[i].inf)
+    m3u8Lines.push(segNames[i])
   }
-  const isMp4 =
-    Boolean(initUri) ||
-    segUris.some((u) => /\.(m4s|mp4|m4a)(\?|$)/i.test(u))
-  return {
-    bytes: merged,
-    ext: isMp4 ? '.m4a' : '.mp3',
-    mimeType: isMp4 ? 'audio/mp4' : 'audio/mpeg'
-  }
+  m3u8Lines.push('#EXT-X-ENDLIST')
+
+  const indexPath = `${hlsFolder}/index.m3u8`
+  const manifestBytes = new TextEncoder().encode(m3u8Lines.join('\n') + '\n')
+  await plugin.writeFile({
+    path: indexPath,
+    directory: DIR,
+    data: bytesToBase64(manifestBytes),
+    recursive: true
+  })
+  totalLen += manifestBytes.length
+  return { indexPath, size: totalLen }
 }
 
 export async function downloadTrack(track: Track): Promise<void> {
@@ -211,31 +310,45 @@ export async function downloadTrack(track: Track): Promise<void> {
     }
 
     if (hls || url.includes('.m3u8')) {
-      const muxed = await downloadHlsStream(url)
-      entry.path = `${FOLDER}/${safeId}${muxed.ext}`
-      entry.mimeType = muxed.mimeType
-      await plugin.writeFile({
-        path: entry.path,
-        directory: DIR,
-        data: bytesToBase64(muxed.bytes),
-        recursive: true
-      })
-      entry.size = muxed.bytes.length
-    } else if (transfer) {
-      const { uri: dest } = await plugin.getUri({ path: entry.path, directory: DIR })
-      await transfer.downloadFile({ url, path: dest })
-      const st = await plugin.stat({ path: entry.path, directory: DIR })
-      entry.size = st.size || 0
+      const hlsFolder = `${FOLDER}/hls_${safeId}`
+      const saved = await downloadHlsStream(url, hlsFolder, plugin)
+      entry.hlsDir = hlsFolder
+      entry.path = saved.indexPath
+      entry.mimeType = 'application/vnd.apple.mpegurl'
+      entry.size = saved.size
     } else {
-      const res = await netFetchBytes(url)
-      if (res.status >= 400 || res.bytes.length === 0) throw new Error(`HTTP ${res.status}`)
-      await plugin.writeFile({
-        path: entry.path,
-        directory: DIR,
-        data: bytesToBase64(res.bytes),
-        recursive: true
-      })
-      entry.size = res.bytes.length
+      // Download bytes cleanly so HTTP errors/HTML redirects never get silently saved as fake MP3s
+      // and we can assign the exact extension (.mp3 / .m4a / .flac) AVURLAsset expects.
+      let usedTransfer = false
+      if (transfer) {
+        try {
+          const { uri: dest } = await plugin.getUri({ path: entry.path, directory: DIR })
+          await transfer.downloadFile({ url, path: dest })
+          const st = await plugin.stat({ path: entry.path, directory: DIR })
+          if ((st.size || 0) >= 24_576) {
+            entry.size = st.size || 0
+            usedTransfer = true
+          }
+        } catch {
+          /* fall back to netFetchBytes */
+        }
+      }
+      if (!usedTransfer) {
+        const res = await netFetchBytes(url)
+        if (res.status >= 400 || res.bytes.length === 0 || looksLikeHtmlOrJson(res.bytes)) {
+          throw new Error(`HTTP ${res.status} audio download failed`)
+        }
+        const fmt = detectAudioFormat(res.bytes, url)
+        entry.path = `${FOLDER}/${safeId}${fmt.ext}`
+        entry.mimeType = fmt.mime
+        await plugin.writeFile({
+          path: entry.path,
+          directory: DIR,
+          data: bytesToBase64(res.bytes),
+          recursive: true
+        })
+        entry.size = res.bytes.length
+      }
     }
     if (!entry.size) throw new Error('offline download produced an empty file')
 
@@ -307,6 +420,13 @@ export async function removeDownload(id: string): Promise<void> {
   const plugin = fs()
   if (entry) forgetBlob(entry.uriKey)
   if (entry && isNative() && plugin) {
+    if (entry.hlsDir && plugin.rmdir) {
+      try {
+        await plugin.rmdir({ path: entry.hlsDir, directory: DIR, recursive: true })
+      } catch {
+        /* ignore */
+      }
+    }
     try {
       await plugin.deleteFile({ path: entry.path, directory: DIR })
     } catch {
@@ -392,29 +512,45 @@ function forgetBlob(key: string): void {
   }
 }
 
-export async function offlineSrcForUri(uri: string): Promise<string | null> {
+async function offlineUrlForEntry(entry: OfflineEntry): Promise<string | null> {
   const plugin = fs()
   if (!isNative() || !plugin) return null
-  const key = uriKey(uri)
-  const entry = load().find((e) => e.uriKey === key)
-  if (!entry) return null
 
-  const needsBytes = isNativeAudioAvailable()
-  if (!needsBytes) {
-    const streamed = await streamUrlFor(entry.path)
-    if (streamed) return streamed
+  const st = await plugin.stat({ path: entry.path, directory: DIR }).catch(() => null)
+  if (!st || !st.size) return null
+
+  if (isNativeAudioAvailable()) {
+    // Native iOS AVPlayer handles `offline://<relPath>` directly on disk (for MP3/M4A)
+    // and via LocalOfflineServer HTTP (for HLS .m3u8) without crossing the JS bridge.
+    return `offline://${entry.path}`
   }
 
-  const cached = blobUrls.get(key)
+  const streamed = await streamUrlFor(entry.path)
+  if (streamed) return streamed
+
+  const cached = blobUrls.get(entry.uriKey)
   if (cached) return cached
-  if (!needsBytes && entry.size > MAX_BRIDGE_BYTES) return null
+  if (entry.path.endsWith('.m3u8') || entry.size > MAX_BRIDGE_BYTES) return null
   try {
     const { data } = await plugin.readFile({ path: entry.path, directory: DIR })
     const mime =
-      entry.mimeType || (entry.path.endsWith('.m4a') ? 'audio/mp4' : 'audio/mpeg')
-    if (data) return rememberBlob(key, URL.createObjectURL(base64ToBlob(data, mime)))
+      entry.mimeType === 'audio/mp4' || entry.path.endsWith('.m4a') ? 'audio/mp4' : 'audio/mpeg'
+    if (data) return rememberBlob(entry.uriKey, URL.createObjectURL(base64ToBlob(data, mime)))
   } catch {
     /* unreadable — fall through */
   }
   return null
+}
+
+export async function offlineSrcForUri(uri: string): Promise<string | null> {
+  const key = uriKey(uri)
+  const entry = load().find((e) => e.uriKey === key || e.track.id === uri)
+  if (!entry) return null
+  return offlineUrlForEntry(entry)
+}
+
+export async function offlineSrcForTrack(track: Track): Promise<string | null> {
+  const entry = findEntryForTrack(track)
+  if (!entry) return null
+  return offlineUrlForEntry(entry)
 }

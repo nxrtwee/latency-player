@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { memo, useEffect, useRef } from 'react'
 import { usePlayer } from '../store'
 import { useCover } from '../cover'
 import { extractDynamicAccentPalette } from '../palette'
@@ -134,7 +134,7 @@ export function useDynamicThemeSync(): void {
  * keeps the viewport deep and legible while diffused, cover-tinted color
  * lobes orbit gently and flow smoothly between track changes.
  */
-export function DynamicCoverGlow(): JSX.Element | null {
+export const DynamicCoverGlow = memo(function DynamicCoverGlow(): JSX.Element | null {
   const theme = usePlayer((s) => s.theme)
   if (theme !== 'dynamic') return null
   return (
@@ -149,4 +149,4 @@ export function DynamicCoverGlow(): JSX.Element | null {
       </div>
     </div>
   )
-}
+})

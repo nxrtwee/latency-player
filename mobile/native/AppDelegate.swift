@@ -18,6 +18,7 @@ import AVFoundation
 import MediaPlayer
 import WebKit
 import Accelerate
+import Network
 import os
 
 // MARK: - Equalizer settings (shared between the bridge and the audio thread)
@@ -924,14 +925,32 @@ final class NativePlayer: NSObject {
     }
 
     func loadURL(_ url: URL) {
-        let asset = AVURLAsset(url: url, options: [
-            "AVURLAssetHTTPHeaderFieldsKey": ["User-Agent": NativeAudioBridge.browserUA]
-        ])
+        if url.isFileURL {
+            let decodedPath = url.path.removingPercentEncoding ?? url.path
+            let fileUrl = FileManager.default.fileExists(atPath: url.path)
+                ? url
+                : URL(fileURLWithPath: decodedPath)
+            guard FileManager.default.fileExists(atPath: fileUrl.path) else {
+                bridge?.reportError("Offline audio file missing: \(fileUrl.lastPathComponent)", id: id)
+                return
+            }
+            startPlayer(asset: AVURLAsset(url: fileUrl), tempFile: nil)
+            return
+        }
+        let isLocalhost = url.host == "127.0.0.1" || url.host == "localhost"
+        let asset = isLocalhost
+            ? AVURLAsset(url: url)
+            : AVURLAsset(url: url, options: [
+                "AVURLAssetHTTPHeaderFieldsKey": ["User-Agent": NativeAudioBridge.browserUA]
+            ])
         startPlayer(asset: asset, tempFile: nil)
     }
 
     func loadBase64(_ b64: String, mimeType: String? = nil) {
-        guard let data = Data(base64Encoded: b64) else { return }
+        guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters) else {
+            bridge?.reportError("Failed to decode offline base64 audio", id: id)
+            return
+        }
         let m = (mimeType ?? "").lowercased()
         let ext: String
         if m.contains("mp4") || m.contains("m4a") || m.contains("aac") {
@@ -1232,6 +1251,279 @@ final class NativePlayer: NSObject {
     }
 }
 
+// MARK: - LocalOfflineServer (serves offline audio & local HLS .m3u8 with byte-range support)
+
+final class LocalOfflineServer {
+    static let shared = LocalOfflineServer()
+
+    private let queue = DispatchQueue(label: "latency.offline.server", qos: .userInitiated)
+    private var listener: NWListener?
+    private(set) var port: UInt16 = 0
+    private var starting = false
+
+    private init() {}
+
+    func ensureStarted(completion: ((UInt16) -> Void)? = nil) {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            if self.port > 0, self.listener?.state == .ready {
+                if let completion = completion {
+                    DispatchQueue.main.async { completion(self.port) }
+                }
+                return
+            }
+            if self.starting {
+                if let completion = completion {
+                    self.queue.asyncAfter(deadline: .now() + 0.08) {
+                        self.ensureStarted(completion: completion)
+                    }
+                }
+                return
+            }
+            self.starting = true
+            do {
+                let params = NWParameters.tcp
+                params.allowLocalEndpointReuse = true
+                let l = try NWListener(using: params, on: .any)
+                l.stateUpdateHandler = { [weak self] state in
+                    guard let self = self else { return }
+                    switch state {
+                    case .ready:
+                        self.starting = false
+                        self.port = l.port?.rawValue ?? 0
+                        if let completion = completion {
+                            DispatchQueue.main.async { completion(self.port) }
+                        }
+                    case .failed, .cancelled:
+                        self.starting = false
+                        self.port = 0
+                        self.listener = nil
+                    default:
+                        break
+                    }
+                }
+                l.newConnectionHandler = { [weak self] conn in
+                    self?.handleConnection(conn)
+                }
+                self.listener = l
+                l.start(queue: self.queue)
+            } catch {
+                self.starting = false
+                if let completion = completion {
+                    DispatchQueue.main.async { completion(0) }
+                }
+            }
+        }
+    }
+
+    func resolveOfflineFileURL(relativePath: String) -> URL? {
+        let clean = relativePath
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .removingPercentEncoding ?? relativePath
+        guard !clean.isEmpty, !clean.contains("..") else { return nil }
+        let fm = FileManager.default
+        let roots: [URL] = [
+            fm.urls(for: .libraryDirectory, in: .userDomainMask).first?.appendingPathComponent("NoCloud"),
+            fm.urls(for: .documentDirectory, in: .userDomainMask).first,
+            fm.urls(for: .cachesDirectory, in: .userDomainMask).first
+        ].compactMap { $0 }
+
+        for root in roots {
+            let candidate = root.appendingPathComponent(clean)
+            if fm.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    func httpURL(for relativePath: String) -> URL? {
+        guard port > 0 else { return nil }
+        let clean = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let encoded = clean
+            .split(separator: "/")
+            .map { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }
+            .joined(separator: "/")
+        return URL(string: "http://127.0.0.1:\(port)/\(encoded)")
+    }
+
+    private func handleConnection(_ conn: NWConnection) {
+        conn.start(queue: queue)
+        receiveHTTPRequest(on: conn, buffer: Data())
+    }
+
+    private func receiveHTTPRequest(on conn: NWConnection, buffer: Data) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] data, _, isComplete, error in
+            guard let self = self else { conn.cancel(); return }
+            if let data = data, !data.isEmpty {
+                var acc = buffer
+                acc.append(data)
+                if let range = acc.range(of: Data("\r\n\r\n".utf8)) {
+                    let headerData = acc.subdata(in: 0..<range.lowerBound)
+                    let headerText = String(data: headerData, encoding: .utf8) ?? ""
+                    self.serveRequest(headerText, on: conn)
+                    return
+                }
+                if acc.count < 32768 && !isComplete && error == nil {
+                    self.receiveHTTPRequest(on: conn, buffer: acc)
+                    return
+                }
+            }
+            conn.cancel()
+        }
+    }
+
+    private func serveRequest(_ headerText: String, on conn: NWConnection) {
+        let lines = headerText.components(separatedBy: "\r\n")
+        guard let reqLine = lines.first else {
+            sendSimple(status: "400 Bad Request", on: conn)
+            return
+        }
+        let parts = reqLine.split(separator: " ")
+        guard parts.count >= 2 else {
+            sendSimple(status: "400 Bad Request", on: conn)
+            return
+        }
+        let method = String(parts[0]).uppercased()
+        let rawTarget = String(parts[1]).split(separator: "?").first.map(String.init) ?? "/"
+        guard let fileUrl = resolveOfflineFileURL(relativePath: rawTarget) else {
+            sendSimple(status: "404 Not Found", on: conn)
+            return
+        }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileUrl.path),
+              let totalNum = attrs[.size] as? NSNumber else {
+            sendSimple(status: "404 Not Found", on: conn)
+            return
+        }
+        let totalSize = totalNum.int64Value
+        let mime = Self.mimeType(for: fileUrl.pathExtension)
+
+        var rangeHeader: String?
+        for line in lines.dropFirst() {
+            if let colon = line.firstIndex(of: ":") {
+                let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                if key == "range" {
+                    rangeHeader = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                    break
+                }
+            }
+        }
+
+        var start: Int64 = 0
+        var end: Int64 = max(0, totalSize - 1)
+        var isPartial = false
+
+        if let rh = rangeHeader, rh.lowercased().hasPrefix("bytes="), totalSize > 0 {
+            let spec = rh.dropFirst(6).split(separator: ",").first.map(String.init) ?? ""
+            let bounds = spec.split(separator: "-", omittingEmptySubsequences: false)
+            if bounds.count == 2 {
+                let sStr = bounds[0].trimmingCharacters(in: .whitespaces)
+                let eStr = bounds[1].trimmingCharacters(in: .whitespaces)
+                if sStr.isEmpty, let suffix = Int64(eStr), suffix > 0 {
+                    start = max(0, totalSize - suffix)
+                    end = totalSize - 1
+                    isPartial = true
+                } else if let sVal = Int64(sStr) {
+                    start = sVal
+                    end = eStr.isEmpty ? (totalSize - 1) : min(totalSize - 1, Int64(eStr) ?? (totalSize - 1))
+                    isPartial = true
+                }
+            }
+        }
+
+        if totalSize > 0 && (start < 0 || start >= totalSize || end < start) {
+            let head = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(totalSize)\r\nConnection: close\r\n\r\n"
+            conn.send(content: Data(head.utf8), completion: .contentProcessed { _ in conn.cancel() })
+            return
+        }
+
+        let length = totalSize == 0 ? 0 : (end - start + 1)
+        var header = isPartial
+            ? "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes \(start)-\(end)/\(totalSize)\r\n"
+            : "HTTP/1.1 200 OK\r\n"
+        header += "Content-Type: \(mime)\r\n"
+        header += "Content-Length: \(length)\r\n"
+        header += "Accept-Ranges: bytes\r\n"
+        header += "Access-Control-Allow-Origin: *\r\n"
+        header += "Connection: close\r\n\r\n"
+
+        guard method != "HEAD", length > 0, let fh = try? FileHandle(forReadingFrom: fileUrl) else {
+            conn.send(content: Data(header.utf8), completion: .contentProcessed { _ in conn.cancel() })
+            return
+        }
+
+        conn.send(content: Data(header.utf8), completion: .contentProcessed { [weak self] err in
+            if err != nil {
+                try? fh.close()
+                conn.cancel()
+                return
+            }
+            self?.streamFileRange(fh: fh, offset: start, remaining: length, on: conn)
+        })
+    }
+
+    private func streamFileRange(fh: FileHandle, offset: Int64, remaining: Int64, on conn: NWConnection) {
+        queue.async { [weak self] in
+            guard let self = self else {
+                try? fh.close()
+                conn.cancel()
+                return
+            }
+            if remaining <= 0 {
+                try? fh.close()
+                conn.cancel()
+                return
+            }
+            let chunk = Int(min(remaining, 131072))
+            do {
+                try fh.seek(toOffset: UInt64(offset))
+                let data = try fh.read(upToCount: chunk) ?? Data()
+                if data.isEmpty {
+                    try? fh.close()
+                    conn.cancel()
+                    return
+                }
+                conn.send(content: data, completion: .contentProcessed { [weak self] err in
+                    if err != nil {
+                        try? fh.close()
+                        conn.cancel()
+                        return
+                    }
+                    self?.streamFileRange(
+                        fh: fh,
+                        offset: offset + Int64(data.count),
+                        remaining: remaining - Int64(data.count),
+                        on: conn
+                    )
+                })
+            } catch {
+                try? fh.close()
+                conn.cancel()
+            }
+        }
+    }
+
+    private func sendSimple(status: String, on conn: NWConnection) {
+        let resp = "HTTP/1.1 \(status)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        conn.send(content: Data(resp.utf8), completion: .contentProcessed { _ in conn.cancel() })
+    }
+
+    private static func mimeType(for ext: String) -> String {
+        switch ext.lowercased() {
+        case "mp3": return "audio/mpeg"
+        case "m4a", "mp4": return "audio/mp4"
+        case "m4s": return "video/iso.segment"
+        case "ts": return "video/mp2t"
+        case "m3u8": return "application/vnd.apple.mpegurl"
+        case "aac": return "audio/aac"
+        case "flac": return "audio/flac"
+        case "wav": return "audio/wav"
+        case "ogg", "opus": return "audio/ogg"
+        default: return "application/octet-stream"
+        }
+    }
+}
+
 // MARK: - NativeAudioBridge
 
 class NativeAudioBridge: NSObject, WKScriptMessageHandler {
@@ -1272,7 +1564,9 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
 
     func install(on webView: WKWebView) {
         self.webView = webView
+        webView.allowsLinkPreview = false
         webView.configuration.userContentController.add(self, name: Self.handlerName)
+        LocalOfflineServer.shared.ensureStarted()
         setupRemoteCommands()
     }
 
@@ -1333,8 +1627,29 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
 
         switch action {
         case "load":
-            guard let urlStr = body["url"] as? String, let url = URL(string: urlStr) else { return }
+            guard let urlStr = body["url"] as? String else { return }
             let p = player(for: handleId)
+            if urlStr.hasPrefix("offline://") {
+                let relPath = String(urlStr.dropFirst("offline://".count))
+                guard let localFile = LocalOfflineServer.shared.resolveOfflineFileURL(relativePath: relPath) else {
+                    reportError("Offline track file not found", id: handleId)
+                    return
+                }
+                if localFile.pathExtension.lowercased() == "m3u8" {
+                    LocalOfflineServer.shared.ensureStarted { [weak self, weak p] _ in
+                        guard let p = p else { return }
+                        if let httpUrl = LocalOfflineServer.shared.httpURL(for: relPath) {
+                            p.loadURL(httpUrl)
+                        } else {
+                            self?.reportError("Failed to start local HLS server", id: handleId)
+                        }
+                    }
+                } else {
+                    p.loadURL(localFile)
+                }
+                return
+            }
+            guard let url = URL(string: urlStr) ?? URL(fileURLWithPath: urlStr) as URL? else { return }
             p.loadURL(url)
         case "loadBase64":
             guard let b64 = body["base64"] as? String else { return }
@@ -2699,6 +3014,7 @@ final class NativeCapsuleTabBar: UIView {
 
     private var activeTabId: String? = "home"
     private var accentColor: UIColor = UIColor(red: 1.0, green: 0.18, blue: 0.33, alpha: 1.0)
+    private var lastGlassAccentHex: String = ""
     private var barVisible = false
 
     private var leadingConstraint: NSLayoutConstraint?
@@ -2806,40 +3122,32 @@ final class NativeCapsuleTabBar: UIView {
     private func setupBackdropAndPill() {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            let containerEffect = UIGlassContainerEffect()
-            containerEffect.spacing = 8.0
-            let container = UIVisualEffectView(effect: containerEffect)
-            container.translatesAutoresizingMaskIntoConstraints = false
-            contentClip.addSubview(container)
-            NSLayoutConstraint.activate([
-                container.topAnchor.constraint(equalTo: contentClip.topAnchor),
-                container.bottomAnchor.constraint(equalTo: contentClip.bottomAnchor),
-                container.leadingAnchor.constraint(equalTo: contentClip.leadingAnchor),
-                container.trailingAnchor.constraint(equalTo: contentClip.trailingAnchor)
-            ])
-            glassHostView = container
-
             let outerGlass = UIGlassEffect(style: .regular)
             outerGlass.tintColor = UIColor(red: 0.06, green: 0.05, blue: 0.11, alpha: 0.42)
             let outer = UIVisualEffectView(effect: outerGlass)
             outer.translatesAutoresizingMaskIntoConstraints = false
             outer.cornerConfiguration = .capsule()
-            container.contentView.addSubview(outer)
+            contentClip.cornerConfiguration = .capsule()
+            contentClip.addSubview(outer)
             NSLayoutConstraint.activate([
-                outer.topAnchor.constraint(equalTo: container.contentView.topAnchor),
-                outer.bottomAnchor.constraint(equalTo: container.contentView.bottomAnchor),
-                outer.leadingAnchor.constraint(equalTo: container.contentView.leadingAnchor),
-                outer.trailingAnchor.constraint(equalTo: container.contentView.trailingAnchor)
+                outer.topAnchor.constraint(equalTo: contentClip.topAnchor),
+                outer.bottomAnchor.constraint(equalTo: contentClip.bottomAnchor),
+                outer.leadingAnchor.constraint(equalTo: contentClip.leadingAnchor),
+                outer.trailingAnchor.constraint(equalTo: contentClip.trailingAnchor)
             ])
             outerEffectView = outer
 
-            let pillGlass = UIGlassEffect(style: .regular)
+            // Keep the active slider pill in its own standalone clear Liquid Glass
+            // view above `outer` instead of merging inside the same UIGlassContainerEffect
+            // (merging inside a full-width tinted glass makes the pill look like a flat
+            // colored backing instead of a refractive lens).
+            let pillGlass = UIGlassEffect(style: .clear)
             pillGlass.isInteractive = true
-            pillGlass.tintColor = accentColor.withAlphaComponent(0.28)
+            pillGlass.tintColor = accentColor.withAlphaComponent(0.14)
             let pill = UIVisualEffectView(effect: pillGlass)
             pill.cornerConfiguration = .capsule()
             pill.isUserInteractionEnabled = false
-            container.contentView.addSubview(pill)
+            contentClip.addSubview(pill)
             activePillGlassEffectView = pill
             activePillView = pill
             return
@@ -2910,6 +3218,8 @@ final class NativeCapsuleTabBar: UIView {
             if let h = (f["height"] as? NSNumber)?.doubleValue, h > 30 { heightConstraint?.constant = CGFloat(h) }
         }
 
+        let normalizedHex = accentHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let accentChanged = !normalizedHex.isEmpty && normalizedHex != lastGlassAccentHex
         if let parsed = Self.color(fromHex: accentHex) {
             accentColor = parsed
         }
@@ -2924,10 +3234,15 @@ final class NativeCapsuleTabBar: UIView {
 
         #if compiler(>=6.2)
         if #available(iOS 26.0, *), let pillEffectView = activePillGlassEffectView {
-            let glass = UIGlassEffect(style: .regular)
-            glass.isInteractive = true
-            glass.tintColor = accentColor.withAlphaComponent(0.28)
-            pillEffectView.effect = glass
+            // Only swap the UIGlassEffect when the accent hex actually changes;
+            // re-assigning .effect on every applyState resets Liquid Glass mid-animation.
+            if accentChanged {
+                lastGlassAccentHex = normalizedHex
+                let glass = UIGlassEffect(style: .clear)
+                glass.isInteractive = true
+                glass.tintColor = accentColor.withAlphaComponent(0.14)
+                pillEffectView.effect = glass
+            }
         } else {
             activePillView.backgroundColor = accentColor.withAlphaComponent(0.22)
         }
@@ -3007,22 +3322,29 @@ final class NativeCapsuleTabBar: UIView {
         }
 
         if pulseGlass {
-            // Liquid Glass droplet stretch & settle on tab switch
-            UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]) {
-                self.activePillView.transform = CGAffineTransform(scaleX: 1.12, y: 1.07)
+            // Spring move + non-conflicting keyframe liquid droplet pulse
+            UIView.animateKeyframes(withDuration: 0.44, delay: 0, options: [.calculationModeCubic, .allowUserInteraction]) {
+                UIView.addKeyframe(withRelativeStartTime: 0.0, relativeDuration: 0.32) {
+                    self.activePillView.transform = CGAffineTransform(scaleX: 1.09, y: 1.05)
+                }
+                UIView.addKeyframe(withRelativeStartTime: 0.32, relativeDuration: 0.68) {
+                    self.activePillView.transform = .identity
+                }
             }
         }
         UIView.animate(
-            withDuration: 0.46,
+            withDuration: 0.44,
             delay: 0,
-            usingSpringWithDamping: 0.70,
+            usingSpringWithDamping: 0.74,
             initialSpringVelocity: 0.55,
             options: [.allowUserInteraction, .beginFromCurrentState]
         ) {
             self.activePillView.alpha = 1
             self.activePillView.bounds = CGRect(origin: .zero, size: target.size)
             self.activePillView.center = CGPoint(x: target.midX, y: target.midY)
-            self.activePillView.transform = .identity
+            if !pulseGlass {
+                self.activePillView.transform = .identity
+            }
         }
     }
 

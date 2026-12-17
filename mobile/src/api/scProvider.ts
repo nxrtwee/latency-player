@@ -72,12 +72,13 @@ function createNative(
     .scResolveStream(track.uri)
     .then((url) => {
       if (destroyed) return
-      // load() handles both network URLs and blob: URLs (converts blob to base64)
-      native.load(url).then(() => {
+      return native.load(url).then(() => {
         if (wantPlay && !destroyed) native.play()
       })
     })
-    .catch((e) => cb.onError(`SoundCloud: ${e instanceof Error ? e.message : String(e)}`))
+    .catch((e) => {
+      if (!destroyed) cb.onError(`SoundCloud: ${e instanceof Error ? e.message : String(e)}`)
+    })
 
   return {
     play: () => { wantPlay = true; native.play() },
@@ -130,7 +131,7 @@ function createWeb(track: Track, cb: PlaybackCallbacks): PlaybackHandle {
     .scResolveStream(track.uri)
     .then(async (url) => {
       if (destroyed) return
-      if (isHls && !url.startsWith('blob:') && Hls.isSupported()) {
+      if ((isHls || url.includes('.m3u8')) && !url.startsWith('blob:') && Hls.isSupported()) {
         hls = new Hls({ enableWorker: true })
         hls.on(Hls.Events.ERROR, (_evt, data) => {
           if (data.fatal) cb.onError(`HLS error: ${data.type} / ${data.details}`)

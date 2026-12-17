@@ -9,6 +9,7 @@
 /** The subset of @capacitor/filesystem we use. */
 export interface FilesystemPlugin {
   mkdir: (o: { path: string; directory: string; recursive?: boolean }) => Promise<void>
+  rmdir?: (o: { path: string; directory: string; recursive?: boolean }) => Promise<void>
   deleteFile: (o: { path: string; directory: string }) => Promise<void>
   getUri: (o: { path: string; directory: string }) => Promise<{ uri: string }>
   stat: (o: { path: string; directory: string }) => Promise<{ size?: number }>

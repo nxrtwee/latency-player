@@ -1,6 +1,13 @@
 import { useEffect, useState, type SyntheticEvent } from 'react'
 import { usePlayer } from './store'
 import type { CoverFallbackRequest, ProviderId, Track } from '@shared/types'
+import {
+  getCachedCoverSync,
+  isCacheableUrl,
+  resolveOrCacheCover,
+  shouldCacheCover,
+  subscribeCoverCache
+} from './coverCache'
 
 export type CoverFallbackHint =
   | Track
@@ -98,15 +105,46 @@ function ensureSpotifyLoadCapture(): void {
     (ev) => {
       const target = ev.target
       if (!(target instanceof HTMLImageElement)) return
-      if (target.dataset.fbStep === 'ym') return
       const src = target.getAttribute('src') || target.currentSrc || ''
-      if (isSpotifyCdnUrl(src)) {
+      if (!src) return
+      if (target.dataset.fbStep !== 'ym' && isSpotifyCdnUrl(src)) {
         target.dataset.spLoaded = '1'
         recordSpotifyImageSuccess(src)
+      }
+      // Opportunistically persist successfully loaded remote artwork according to cache scope.
+      if (isCacheableUrl(src) && shouldCacheCover(src)) {
+        void resolveOrCacheCover(src)
       }
     },
     true
   )
+}
+
+/**
+ * Resolve any remote image URL (artist avatar, album/playlist cover, mix art)
+ * against the persistent IndexedDB cover cache. When cached, returns a fast
+ * in-memory `blob:` URL; otherwise triggers background caching if permitted
+ * by `coverCacheScope` (`'all'` vs `'library'`).
+ */
+export function useCachedCoverUrl(url?: string, inLibraryHint?: boolean): string | undefined {
+  ensureSpotifyLoadCapture()
+  const clean = upgradeCoverUrl(url) || url
+  const [, setTick] = useState(0)
+  const syncHit = clean && isCacheableUrl(clean) ? getCachedCoverSync(clean) : undefined
+
+  useEffect(() => {
+    if (!clean || !isCacheableUrl(clean)) return
+    const bump = (): void => setTick((n) => (n + 1) % 1_000_000)
+    const unsub = subscribeCoverCache(bump)
+    if (!getCachedCoverSync(clean)) {
+      void resolveOrCacheCover(clean, inLibraryHint)
+    }
+    return () => {
+      unsub()
+    }
+  }, [clean, inLibraryHint])
+
+  return syncHit || clean
 }
 
 function notifyCoverListeners(): void {
@@ -317,11 +355,14 @@ export function useCover(track?: Track | null): string | undefined {
   const [, setTick] = useState(0)
 
   const primary = track ? upgradeCoverUrl(track.artwork) : undefined
+  const cachedPrimary = useCachedCoverUrl(!custom ? primary : undefined)
+  const primaryInDiskCache = Boolean(primary && cachedPrimary && cachedPrimary.startsWith('blob:'))
   const alreadyLoaded = Boolean(primary && loadedSpotifyUrls.has(primary))
   const explicitFailed = Boolean(primary && failedSpotifyUrls.has(primary))
 
   const needsSpotifyFallback =
     !custom &&
+    !primaryInDiskCache &&
     !alreadyLoaded &&
     track?.providerId === 'spotify' &&
     isSpotifyCdnUrl(track.artwork) &&
@@ -331,6 +372,9 @@ export function useCover(track?: Track | null): string | undefined {
   const req = needsSpotifyFallback ? buildFallbackRequest(track) : null
   const reqKey = req ? JSON.stringify(req) : ''
   const cachedFallback = reqKey ? resolvedFallbackUrls.get(reqKey) : undefined
+  const cachedFallbackBlob = useCachedCoverUrl(
+    cachedFallback && (explicitFailed || isSpotifyCdnDegraded()) ? cachedFallback : undefined
+  )
 
   useEffect(() => {
     if (!needsSpotifyFallback || !req || !reqKey) return
@@ -341,7 +385,7 @@ export function useCover(track?: Track | null): string | undefined {
         void lookupYandexFallback(reqKey, req)
       } else if (Date.now() - lastSpSuccessAt > 10_000) {
         void probeSpotifyCdn().then((ok) => {
-          if (!ok && (!primary || !loadedSpotifyUrls.has(primary))) {
+          if (!ok && (!primary || (!loadedSpotifyUrls.has(primary) && !getCachedCoverSync(primary)))) {
             void lookupYandexFallback(reqKey, req)
           }
         })
@@ -354,9 +398,12 @@ export function useCover(track?: Track | null): string | undefined {
 
   if (!track) return undefined
   if (custom) return custom
-  if (alreadyLoaded) return primary
-  if (cachedFallback && (explicitFailed || isSpotifyCdnDegraded())) return cachedFallback
-  return primary
+  if (primaryInDiskCache) return cachedPrimary
+  if (alreadyLoaded) return cachedPrimary || primary
+  if (cachedFallback && (explicitFailed || isSpotifyCdnDegraded())) {
+    return cachedFallbackBlob || cachedFallback
+  }
+  return cachedPrimary || primary
 }
 
 /** Non-reactive resolver for places that already have customCovers in hand. */
@@ -365,13 +412,17 @@ export function coverOf(track: Track, customCovers: Record<string, string>): str
   const custom = customCovers[track.id]
   if (custom) return custom
   const primary = upgradeCoverUrl(track.artwork)
+  if (primary) {
+    const diskHit = getCachedCoverSync(primary)
+    if (diskHit) return diskHit
+  }
   if (primary && loadedSpotifyUrls.has(primary)) return primary
   if (
     track.providerId === 'spotify' &&
     isSpotifyCdnUrl(track.artwork) &&
     ((primary && failedSpotifyUrls.has(primary)) || isSpotifyCdnDegraded())
   ) {
-    const fb = getCachedTrackCoverFallback(track)
+    const fb = getCachedCoverSync(getCachedTrackCoverFallback(track)) || getCachedTrackCoverFallback(track)
     if (fb) return fb
   }
   return primary

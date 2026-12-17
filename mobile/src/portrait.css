@@ -24,6 +24,10 @@
    ============================================================ */
 
 html.m {
+  /* Native touch engine: prevent desktop hover stickiness, iOS link callouts,
+     drag previews on artwork, and accidental text selection on hold. */
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
   /* Notch / home-indicator insets, resolved once so every rule below can
      compose with them. --m-tabbar-h and --m-bar-h are the two chrome heights
      the scrollers must clear. */
@@ -196,6 +200,8 @@ html.m .content {
 }
 html.m .content::before {
   border-radius: 0;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 /* The page scroller must clear the fixed bottom chrome (capsule + tab bar) and
@@ -289,7 +295,7 @@ html.m .m-page-pop-out {
   animation: mPopOut 0.38s cubic-bezier(0.32, 0.72, 0, 1) both;
 }
 html.m[data-theme='dynamic'] :is(.m-page-push-in, .m-page-push-out, .m-page-pop-in, .m-page-pop-out) {
-  background: color-mix(in srgb, var(--dyn-c3, #141026) 24%, #06060b);
+  background: rgba(6, 6, 11, 0.90);
 }
 html.m .m-page-dim {
   position: absolute;
@@ -3513,5 +3519,584 @@ html.m[data-graphics='performance'] .m-tabbar.m-tabbar-capsule {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
+
+/* ============================================================
+   GLOBAL TOUCH CLICK DISCIPLINE
+   Prevent desktop hover/focus/drag/selection artifacts on mobile touch.
+   ============================================================ */
+html.m *,
+html.m *::before,
+html.m *::after {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+}
+html.m *:not(input):not(textarea):not([contenteditable='true']) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+html.m img {
+  -webkit-user-drag: none;
+  user-drag: none;
+  pointer-events: none;
+}
+html.m button,
+html.m a,
+html.m [role='button'],
+html.m .track-row {
+  touch-action: manipulation;
+}
+html.m input,
+html.m textarea {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* ============================================================
+   DEDICATED MOBILE LIBRARY PAGE (`MobileLibraryPage.tsx`)
+   ============================================================ */
+html.m .mlib-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 6px 14px calc(var(--m-safe-pad) + 18px);
+}
+
+html.m .mlib-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 2px 2px 0;
+}
+html.m .mlib-title {
+  margin: 0;
+  font-size: 31px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.08;
+  color: var(--text);
+}
+html.m .mlib-sub {
+  margin: 0;
+  font-size: 13.5px;
+  color: rgba(255, 255, 255, 0.56);
+  line-height: 1.3;
+}
+
+/* Search bar */
+html.m .mlib-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 15px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.5);
+}
+html.m .mlib-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+  font-family: inherit;
+}
+html.m .mlib-search-input::placeholder {
+  color: rgba(255, 255, 255, 0.44);
+}
+html.m .mlib-search-clear {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+}
+
+/* 3 compact stat tiles */
+html.m .mlib-stats-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}
+html.m .mlib-stat-card {
+  border: 1px solid rgba(255, 255, 255, 0.035);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.042);
+  padding: 10px 8px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  text-align: left;
+  color: var(--text);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+html.m .mlib-stat-card:active {
+  transform: scale(0.96);
+  background: rgba(255, 255, 255, 0.075);
+}
+html.m .mlib-stat-ico {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+}
+html.m .mlib-ico-purple {
+  background: rgba(139, 92, 246, 0.18);
+  color: #c4a7ff;
+}
+html.m .mlib-ico-indigo {
+  background: rgba(99, 102, 241, 0.18);
+  color: #a5b4fc;
+}
+html.m .mlib-ico-violet {
+  background: rgba(168, 85, 247, 0.18);
+  color: #d8b4fe;
+}
+html.m .mlib-stat-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+html.m .mlib-stat-meta strong {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--text);
+}
+html.m .mlib-stat-meta span {
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.54);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 3 large category cards */
+html.m .mlib-cat-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}
+html.m .mlib-cat-card {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.038);
+  border-radius: 18px;
+  min-height: 98px;
+  padding: 12px 11px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  text-align: left;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.04);
+  transition: transform 0.15s ease;
+}
+html.m .mlib-cat-card:active {
+  transform: scale(0.96);
+}
+html.m .mlib-cat-likes {
+  background:
+    radial-gradient(88% 78% at 22% 18%, rgba(236, 72, 153, 0.24), transparent 72%),
+    rgba(255, 255, 255, 0.042);
+}
+html.m .mlib-cat-playlists {
+  background:
+    radial-gradient(88% 78% at 22% 18%, rgba(59, 130, 246, 0.24), transparent 72%),
+    rgba(255, 255, 255, 0.042);
+}
+html.m .mlib-cat-offline {
+  background:
+    radial-gradient(88% 78% at 22% 18%, rgba(168, 85, 247, 0.24), transparent 72%),
+    rgba(255, 255, 255, 0.042);
+}
+html.m .mlib-cat-badge {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+}
+html.m .mlib-badge-pink {
+  background: rgba(236, 72, 153, 0.2);
+  color: #f472b6;
+}
+html.m .mlib-badge-blue {
+  background: rgba(59, 130, 246, 0.2);
+  color: #60a5fa;
+}
+html.m .mlib-badge-purple {
+  background: rgba(168, 85, 247, 0.22);
+  color: #c084fc;
+}
+html.m .mlib-cat-foot {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+html.m .mlib-cat-foot span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Section headers */
+html.m .mlib-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 4px;
+  padding: 0 2px;
+}
+html.m .mlib-sec-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+html.m .mlib-sec-all {
+  border: 0;
+  background: transparent;
+  padding: 4px 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+html.m .mlib-chevron {
+  flex: 0 0 auto;
+  color: rgba(255, 255, 255, 0.45);
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+html.m .mlib-chevron.is-open {
+  transform: rotate(90deg);
+  color: var(--text);
+}
+
+/* Provider cards + smooth accordion drawer */
+html.m .mlib-svc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+html.m .mlib-svc-card {
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.044);
+  border: 1px solid rgba(255, 255, 255, 0.035);
+  overflow: hidden;
+  transition: background 0.22s ease, border-color 0.22s ease;
+}
+html.m .mlib-svc-card.is-open {
+  background: rgba(255, 255, 255, 0.065);
+  border-color: rgba(255, 255, 255, 0.07);
+}
+html.m .mlib-svc-head {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  color: var(--text);
+}
+html.m .mlib-svc-head:active {
+  background: rgba(255, 255, 255, 0.04);
+}
+html.m .mlib-svc-icon {
+  width: 46px;
+  height: 46px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+}
+html.m .mlib-svc-svg {
+  width: 46px;
+  height: 46px;
+  display: block;
+}
+html.m .mlib-svc-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+html.m .mlib-svc-name {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.15;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html.m .mlib-svc-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.56);
+}
+html.m .mlib-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.34);
+  flex: 0 0 auto;
+}
+html.m .mlib-dot.is-on {
+  background: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.55);
+}
+
+/* 3-cover cascading fan on the right of each service row */
+html.m .mlib-fan {
+  position: relative;
+  width: 76px;
+  height: 40px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+}
+html.m .mlib-fan-img,
+html.m .mlib-fan-slot {
+  position: absolute;
+  top: 50%;
+  border-radius: 9px;
+  object-fit: cover;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+html.m .mlib-fan-1 {
+  left: 0;
+  width: 40px;
+  height: 40px;
+  transform: translateY(-50%);
+  z-index: 3;
+}
+html.m .mlib-fan-2 {
+  left: 24px;
+  width: 34px;
+  height: 34px;
+  transform: translateY(-50%);
+  z-index: 2;
+  opacity: 0.88;
+}
+html.m .mlib-fan-3 {
+  left: 44px;
+  width: 28px;
+  height: 28px;
+  transform: translateY(-50%);
+  z-index: 1;
+  opacity: 0.68;
+}
+html.m .mlib-fan-empty .mlib-fan-slot {
+  left: 34px;
+  width: 36px;
+  height: 36px;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.42);
+  display: grid;
+  place-items: center;
+}
+
+/* Smooth grid accordion drawer */
+html.m .mlib-svc-drawer {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.24s ease;
+}
+html.m .mlib-svc-card.is-open .mlib-svc-drawer {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+html.m .mlib-svc-drawer-inner {
+  overflow: hidden;
+  padding: 0 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+html.m .mlib-svc-card.is-open .mlib-svc-drawer-inner {
+  padding-bottom: 12px;
+}
+html.m .mlib-action-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  padding-top: 2px;
+}
+html.m .mlib-act-btn {
+  border: 1px solid rgba(255, 255, 255, 0.045);
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.055);
+  color: var(--text);
+  padding: 9px 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  min-width: 0;
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+html.m .mlib-act-btn:active {
+  transform: scale(0.96);
+  background: rgba(255, 255, 255, 0.1);
+}
+html.m .mlib-act-btn span {
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1.2;
+  white-space: normal;
+}
+html.m .mlib-act-btn small {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.54);
+  flex: 0 0 auto;
+}
+
+html.m .mlib-svc-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+html.m .mlib-tool-pill {
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  padding: 7px 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  transition: transform 0.14s ease;
+}
+html.m .mlib-tool-pill:active {
+  transform: scale(0.95);
+}
+html.m .mlib-tool-pill.is-accent {
+  background: color-mix(in srgb, var(--accent) 26%, rgba(255, 255, 255, 0.06));
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+}
+html.m .mlib-tool-pill.is-muted {
+  color: rgba(255, 255, 255, 0.68);
+}
+
+html.m .mlib-sp-import {
+  display: flex;
+  gap: 7px;
+}
+html.m .mlib-sp-import input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 36px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--text);
+  padding: 0 10px;
+  font-size: 12.5px;
+  outline: none;
+}
+html.m .mlib-sp-import button {
+  height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 11px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+  font-size: 12.5px;
+}
+html.m .mlib-feedback {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.78);
+  padding: 2px 4px;
+}
+
+/* Playlists chips & Search results */
+html.m .mlib-pl-head {
+  margin-top: 2px;
+}
+html.m .mlib-pl-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+html.m .mlib-pl-chip {
+  border: 1px solid rgba(255, 255, 255, 0.04);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--text);
+  padding: 9px 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+}
+html.m .mlib-pl-chip small {
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 11.5px;
+}
+html.m .mlib-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+html.m .mlib-search-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+html.m .mlib-sec-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.55);
+  padding: 0 2px;
+}
+html.m .mlib-empty-search {
+  text-align: center;
+  padding: 24px 0;
+  font-size: 13.5px;
+  color: rgba(255, 255, 255, 0.52);
+}
+html.m .mlib-track-list {
+  display: flex;
+  flex-direction: column;
+}
+
 
 

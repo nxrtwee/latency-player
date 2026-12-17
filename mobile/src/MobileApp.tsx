@@ -12,7 +12,7 @@ import { WavePage } from '@renderer/components/WavePage'
 import { InfoPage } from '@renderer/components/InfoPage'
 import { ProfilePage } from '@renderer/components/ProfilePage'
 import { CommentsPage } from '@renderer/components/CommentsPage'
-import { LibraryPage } from '@renderer/components/LibraryPage'
+import { MobileLibraryPage } from './MobileLibraryPage'
 import { LyricsView } from '@renderer/components/LyricsView'
 import { Settings } from '@renderer/components/Settings'
 import { Equalizer } from '@renderer/components/Equalizer'
@@ -282,7 +282,7 @@ export function MobileApp(): JSX.Element {
     ) : s === 'comments' ? (
       <CommentsPage />
     ) : s === 'library' ? (
-      <LibraryPage />
+      <MobileLibraryPage />
     ) : (
       <TrackList />
     )

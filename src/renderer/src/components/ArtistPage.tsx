@@ -4,7 +4,78 @@ import { formatTotal } from '../util'
 import { PlayIcon, ShuffleIcon, ClockIcon, RadioIcon } from './Icons'
 import { TrackRow } from './TrackRow'
 import { ProviderBadge } from './ProviderBadge'
-import { handleCoverError } from '../cover'
+import { handleCoverError, useCachedCoverUrl } from '../cover'
+import type { Album, Artist } from '@shared/types'
+
+function ArtistAlbumCard({
+  album,
+  artistName,
+  onOpen
+}: {
+  album: Album
+  artistName: string
+  onOpen: (al: Album) => void
+}): JSX.Element {
+  const coverSrc = useCachedCoverUrl(album.cover)
+  return (
+    <button className="album-card" onClick={() => onOpen(album)} title={album.title}>
+      <div className="album-cover">
+        {coverSrc ? (
+          <img
+            key={album.cover}
+            src={coverSrc}
+            alt=""
+            onError={(e) =>
+              handleCoverError(e, {
+                kind: 'album',
+                title: album.title,
+                artist: artistName,
+                provider: album.provider
+              })
+            }
+          />
+        ) : (
+          <span>♪</span>
+        )}
+      </div>
+      <span className="album-title">{album.title}</span>
+      {album.year != null && <span className="album-year">{album.year}</span>}
+    </button>
+  )
+}
+
+function SimilarArtistCard({
+  artist,
+  onOpen
+}: {
+  artist: Artist
+  onOpen: (a: Artist) => void
+}): JSX.Element {
+  const avatarSrc = useCachedCoverUrl(artist.avatar)
+  return (
+    <button className="similar-card" onClick={() => onOpen(artist)} title={artist.name}>
+      <div className="similar-av">
+        {avatarSrc ? (
+          <img
+            key={artist.avatar}
+            src={avatarSrc}
+            alt=""
+            onError={(e) =>
+              handleCoverError(e, {
+                kind: 'artist',
+                name: artist.name,
+                provider: artist.provider
+              })
+            }
+          />
+        ) : (
+          <span>{artist.name[0] ?? '?'}</span>
+        )}
+      </div>
+      <span className="similar-name">{artist.name}</span>
+    </button>
+  )
+}
 
 function compact(n?: number): string {
   if (n == null) return ''
@@ -54,6 +125,7 @@ export function ArtistPage(): JSX.Element {
     isYm || ((isYt || isSp) && artist.monthlyListeners != null) ? t('listeners') : t('followers')
   // Per-track play counts (SoundCloud and YT Music expose them).
   const hasPlays = tracks.some((tr) => tr.playCount != null)
+  const heroAvatarSrc = useCachedCoverUrl(artist.avatar)
 
   return (
     <section className="tracklist artist">
@@ -61,10 +133,10 @@ export function ArtistPage(): JSX.Element {
 
       <header className="ph artist-head">
         <div className="artist-avatar">
-          {artist.avatar ? (
+          {heroAvatarSrc ? (
             <img
               key={artist.avatar}
-              src={artist.avatar}
+              src={heroAvatarSrc}
               alt=""
               onError={(e) =>
                 handleCoverError(e, {
@@ -168,34 +240,12 @@ export function ArtistPage(): JSX.Element {
           <h2 className="home-h2">{t('albums')}</h2>
           <div className="similar-row">
             {albums.map((al) => (
-              <button
+              <ArtistAlbumCard
                 key={`${al.provider}-${al.id}`}
-                className="album-card"
-                onClick={() => openAlbum(al)}
-                title={al.title}
-              >
-                <div className="album-cover">
-                  {al.cover ? (
-                    <img
-                      key={al.cover}
-                      src={al.cover}
-                      alt=""
-                      onError={(e) =>
-                        handleCoverError(e, {
-                          kind: 'album',
-                          title: al.title,
-                          artist: artist.name,
-                          provider: al.provider
-                        })
-                      }
-                    />
-                  ) : (
-                    <span>♪</span>
-                  )}
-                </div>
-                <span className="album-title">{al.title}</span>
-                {al.year != null && <span className="album-year">{al.year}</span>}
-              </button>
+                album={al}
+                artistName={artist.name}
+                onOpen={openAlbum}
+              />
             ))}
           </div>
         </div>
@@ -206,27 +256,7 @@ export function ArtistPage(): JSX.Element {
           <h2 className="home-h2">{t('similarArtists')}</h2>
           <div className="similar-row">
             {similar.map((a) => (
-              <button key={a.id} className="similar-card" onClick={() => openArtist(a)} title={a.name}>
-                <div className="similar-av">
-                  {a.avatar ? (
-                    <img
-                      key={a.avatar}
-                      src={a.avatar}
-                      alt=""
-                      onError={(e) =>
-                        handleCoverError(e, {
-                          kind: 'artist',
-                          name: a.name,
-                          provider: a.provider
-                        })
-                      }
-                    />
-                  ) : (
-                    <span>{a.name[0] ?? '?'}</span>
-                  )}
-                </div>
-                <span className="similar-name">{a.name}</span>
-              </button>
+              <SimilarArtistCard key={a.id} artist={a} onOpen={openArtist} />
             ))}
           </div>
         </div>
