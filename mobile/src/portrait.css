@@ -103,6 +103,7 @@ html.m[data-compact='1'] {
 html.m,
 html.m body {
   overscroll-behavior: none;
+  overscroll-behavior-y: none;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -222,6 +223,7 @@ html.m .cscroll-view {
 html.m .cscroll-view {
   /* Horizontal inset is owned by `.tracklist` below, so the two can't stack. */
   padding: 0;
+  overscroll-behavior-y: none;
 }
 html.m .cscroll-content {
   padding-bottom: var(--m-bottom-chrome);
@@ -270,6 +272,22 @@ html.m .m-page-layer > .cscroll {
   flex: 1 1 auto;
   min-height: 0;
   animation: none;
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    transparent 0px,
+    rgba(0, 0, 0, 0.25) calc(var(--m-safe-top) * 0.35),
+    rgba(0, 0, 0, 0.85) calc(var(--m-safe-top) * 0.85 + 4px),
+    #000 calc(var(--m-safe-top) + 12px),
+    #000 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    transparent 0px,
+    rgba(0, 0, 0, 0.25) calc(var(--m-safe-top) * 0.35),
+    rgba(0, 0, 0, 0.85) calc(var(--m-safe-top) * 0.85 + 4px),
+    #000 calc(var(--m-safe-top) + 12px),
+    #000 100%
+  );
 }
 html.m .m-page-layer .mix-card,
 html.m .m-page-layer .home-card,
@@ -1173,11 +1191,8 @@ html.m .similar-row {
 html.m .similar-row,
 html.m .profile-row {
   gap: 10px;
-  scroll-snap-type: x proximity;
-}
-html.m .similar-row > *,
-html.m .profile-row > * {
-  scroll-snap-align: start;
+  scroll-snap-type: none;
+  scroll-padding-inline: 16px;
 }
 /* An album card is 150px of which 24px is padding on desktop, where it sits in a
    grid. In a rail the gap already separates the cards, so the padding only costs
@@ -2902,15 +2917,15 @@ html.m .tracklist.home.mh-home {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 12px var(--m-edge) 12px;
+  padding: calc(var(--m-safe-top) + 12px) var(--m-edge) 12px;
 }
 
 html.m .mh-ambient {
   position: absolute;
-  top: -54px;
+  top: -180px;
   left: -18%;
   right: -18%;
-  height: 320px;
+  height: 446px;
   pointer-events: none;
   z-index: 0;
   background:
@@ -3538,7 +3553,7 @@ html.m .mlib-page {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 6px 14px calc(var(--m-safe-pad) + 18px);
+  padding: calc(var(--m-safe-top) + 10px) var(--m-edge) 12px;
 }
 
 html.m .mlib-hero {
@@ -4223,7 +4238,7 @@ html.m .mcol-hero {
 }
 html.m .mcol-hero-bg {
   position: absolute;
-  inset: 0 0 -84px 0;
+  inset: -180px 0 -84px 0;
   z-index: 0;
   overflow: hidden;
   pointer-events: none;
@@ -4378,10 +4393,6 @@ html.m .mcol-filter-slot {
   position: relative;
   z-index: 2;
 }
-html.m .mcol-filter-slot.is-native-slot .mcol-filter-glass {
-  opacity: 0;
-  pointer-events: none;
-}
 html.m .mcol-filter-glass {
   height: 44px;
   border-radius: 999px;
@@ -4393,15 +4404,15 @@ html.m .mcol-filter-glass {
   background:
     linear-gradient(
       155deg,
-      rgba(255, 255, 255, 0.12),
+      rgba(255, 255, 255, 0.13),
       rgba(255, 255, 255, 0.04) 55%,
-      rgba(255, 255, 255, 0.08)
+      rgba(255, 255, 255, 0.09)
     ),
-    rgba(20, 18, 30, 0.42);
-  backdrop-filter: blur(22px) saturate(1.75);
-  -webkit-backdrop-filter: blur(22px) saturate(1.75);
+    rgba(20, 18, 30, 0.48);
+  backdrop-filter: blur(24px) saturate(1.85);
+  -webkit-backdrop-filter: blur(24px) saturate(1.85);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
     inset 0 -1px 0 rgba(0, 0, 0, 0.2),
     0 8px 22px -10px rgba(0, 0, 0, 0.48);
   color: rgba(255, 255, 255, 0.72);
@@ -4489,6 +4500,8 @@ html.m .ex-albums .similar-row {
   flex-wrap: nowrap;
   align-items: flex-start;
   overflow-x: auto;
+  scroll-snap-type: none;
+  scroll-padding-inline: 16px;
   padding: 4px 16px 16px;
   gap: 12px;
   scrollbar-width: none;
@@ -4584,6 +4597,65 @@ html.m .mcol-page .lib-inline-create {
   margin-bottom: 12px;
 }
 
+/* --- Library Playlists 2-col Frosted Grid --- */
+html.m .lib-pl-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+html.m .lib-pl-card {
+  padding: 9px;
+  border-radius: 18px;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.032);
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  min-width: 0;
+}
+html.m .lib-pl-card:active {
+  transform: scale(0.96);
+  background: rgba(255, 255, 255, 0.06);
+}
+html.m .lib-pl-art {
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.045);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.34);
+}
+html.m .lib-pl-play {
+  opacity: 1;
+  transform: none;
+  right: 7px;
+  bottom: 7px;
+  width: 32px;
+  height: 32px;
+  background: color-mix(in srgb, var(--accent, #8b7cf6) 82%, rgba(255, 255, 255, 0.16));
+  color: #fff;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+}
+html.m .lib-pl-play:disabled {
+  opacity: 0.36;
+}
+html.m .lib-pl-del {
+  opacity: 1;
+  top: 7px;
+  right: 7px;
+  width: 24px;
+  height: 24px;
+  background: rgba(12, 10, 20, 0.62);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+html.m .lib-pl-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.94);
+}
+html.m .lib-pl-meta {
+  font-size: 11px;
+  gap: 4px;
+  color: rgba(255, 255, 255, 0.56);
+}
+
 /* --- Soft, low-contrast rounded card backings under track rows (preserving exact ROW_H stride) --- */
 html.m .mcol-page .trow,
 html.m .mcol-page .trow.with-plays {
@@ -4617,11 +4689,11 @@ html.m .mlist-sheet-backdrop {
   -webkit-backdrop-filter: blur(8px);
   display: flex;
   align-items: flex-end;
-  padding: 12px var(--m-edge) calc(var(--m-safe-pad) + 12px);
+  padding: calc(var(--m-safe-top) + 12px) var(--m-edge) calc(max(var(--m-safe-bottom), 14px) + 8px);
 }
 html.m .mlist-sheet {
   width: 100%;
-  max-height: 76dvh;
+  max-height: min(76dvh, calc(100dvh - var(--m-safe-top) - var(--m-safe-bottom) - 36px));
   overflow-y: auto;
   border-radius: 24px;
   padding: 14px;
@@ -4807,7 +4879,7 @@ html.m .mex-head {
 }
 html.m .mex-aurora {
   position: absolute;
-  inset: 0 0 -40px 0;
+  inset: -180px 0 -40px 0;
   z-index: 0;
   pointer-events: none;
   background:
@@ -5070,6 +5142,8 @@ html.m .mex-page .ex-profiles .profile-row {
   padding: 4px 16px 12px;
   gap: 10px;
   align-items: flex-start;
+  scroll-snap-type: none;
+  scroll-padding-inline: 16px;
 }
 html.m .mex-page .ex-profiles .profile-chip {
   flex: 0 0 108px;
@@ -5092,9 +5166,11 @@ html.m .profile .profile-artists {
   align-items: flex-start;
   overflow-x: auto;
   scrollbar-width: none;
+  scroll-snap-type: none;
+  scroll-padding-inline: var(--m-edge);
   gap: 10px;
   margin: 0 calc(-1 * var(--m-edge));
-  padding: 4px 16px 12px;
+  padding: 4px var(--m-edge) 12px;
 }
 html.m .profile .profile-artists::-webkit-scrollbar {
   display: none;
@@ -5156,13 +5232,30 @@ html.m .mset-scroll {
   flex: 1 1 auto;
   overflow-y: auto;
   overscroll-behavior: contain;
+  overscroll-behavior-y: none;
   -webkit-overflow-scrolling: touch;
   padding: calc(var(--m-safe-top) + 16px) var(--m-edge) calc(var(--m-bottom-chrome) + 20px);
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    transparent 0px,
+    rgba(0, 0, 0, 0.25) calc(var(--m-safe-top) * 0.35),
+    rgba(0, 0, 0, 0.85) calc(var(--m-safe-top) * 0.85 + 4px),
+    #000 calc(var(--m-safe-top) + 12px),
+    #000 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    transparent 0px,
+    rgba(0, 0, 0, 0.25) calc(var(--m-safe-top) * 0.35),
+    rgba(0, 0, 0, 0.85) calc(var(--m-safe-top) * 0.85 + 4px),
+    #000 calc(var(--m-safe-top) + 12px),
+    #000 100%
+  );
 }
 html.m .mset-aurora {
   position: absolute;
-  inset: 0 0 auto 0;
-  height: 220px;
+  inset: -180px 0 auto 0;
+  height: 400px;
   pointer-events: none;
   background: radial-gradient(
     90% 85% at 72% 10%,
@@ -5769,6 +5862,693 @@ html.m .profile-account {
   border: 1px solid rgba(255, 255, 255, 0.08);
   background: rgba(255, 255, 255, 0.032);
 }
+
+/* ============================================================================
+   MOBILE FULL PLAYER V3 (PlayerScreenNew.png + Synced Lyrics Bubbles)
+   ============================================================================ */
+html.m .mfp-root {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  color: #fff;
+  animation: mfpOpen 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+html.m .mfp-root.is-closing {
+  animation: mfpClose 0.24s cubic-bezier(0.4, 0, 1, 1) both;
+  pointer-events: none;
+}
+@keyframes mfpOpen {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 24px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+@keyframes mfpClose {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 28px, 0) scale(0.985);
+  }
+}
+
+/* Dynamic palette backdrop filling the bottom half and softening behind the cover */
+html.m .mfp-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background:
+    radial-gradient(115% 65% at 22% 84%, color-mix(in srgb, var(--mfp-accent) 44%, transparent), transparent 68%),
+    radial-gradient(110% 62% at 86% 72%, color-mix(in srgb, var(--mfp-accent-2) 34%, transparent), transparent 68%),
+    radial-gradient(100% 70% at 50% 42%, color-mix(in srgb, var(--mfp-top) 62%, transparent), transparent 72%),
+    linear-gradient(180deg, var(--mfp-top) 0%, color-mix(in srgb, var(--mfp-ambient) 76%, #0c0a16) 54%, var(--mfp-bottom) 100%);
+  transition: background 0.6s ease;
+}
+html.m .mfp-backdrop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(6, 5, 12, 0.14) 0%, rgba(8, 7, 15, 0.22) 50%, rgba(6, 5, 12, 0.56) 100%);
+}
+
+/* Top ~62% full-bleed cover with subtle soften blur & seamless dissolve into palette */
+html.m .mfp-art-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 64dvh;
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    #000 0%,
+    #000 50%,
+    rgba(0, 0, 0, 0.78) 68%,
+    rgba(0, 0, 0, 0.32) 86%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    #000 0%,
+    #000 50%,
+    rgba(0, 0, 0, 0.78) 68%,
+    rgba(0, 0, 0, 0.32) 86%,
+    transparent 100%
+  );
+}
+html.m .mfp-art-media {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+  display: block;
+  transform: scale(1.03);
+  filter: blur(0.85px) saturate(1.06) brightness(0.92);
+}
+html.m .mfp-art-fallback {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  font-size: 84px;
+  color: rgba(255, 255, 255, 0.24);
+}
+
+/* On iOS native Liquid Glass owns the floating buttons; DOM slots keep exact layout geometry */
+html.m .mfp-root.is-native-ios .mfp-slot > * {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Top floating bar */
+html.m .mfp-top-bar {
+  position: absolute;
+  top: calc(var(--m-safe-top) + 8px);
+  left: 16px;
+  right: 16px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+}
+html.m .mfp-slot {
+  pointer-events: auto;
+}
+html.m .mfp-close-slot,
+html.m .mfp-circle-slot {
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
+}
+html.m .mfp-top-pill-slot {
+  width: 88px;
+  height: 42px;
+  flex: 0 0 88px;
+}
+html.m .mfp-glass-circle,
+html.m .mfp-glass-pill {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.04) 55%, rgba(255, 255, 255, 0.09)),
+    rgba(18, 16, 28, 0.42);
+  backdrop-filter: blur(24px) saturate(1.85);
+  -webkit-backdrop-filter: blur(24px) saturate(1.85);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.22),
+    0 8px 24px -8px rgba(0, 0, 0, 0.5);
+  color: rgba(255, 255, 255, 0.94);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  transition: transform 0.14s ease, color 0.16s ease;
+}
+html.m .mfp-glass-circle:active {
+  transform: scale(0.92);
+}
+html.m .mfp-glass-circle.liked {
+  color: var(--mfp-accent, var(--accent));
+}
+html.m .mfp-glass-pill {
+  display: flex;
+  align-items: center;
+  padding: 0 4px;
+}
+html.m .mfp-glass-pill-btn {
+  flex: 1 1 0;
+  height: 36px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.9);
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+html.m .mfp-glass-pill-btn.active {
+  color: var(--mfp-accent, var(--accent));
+}
+html.m .mfp-glass-pill-btn:active {
+  transform: scale(0.9);
+}
+
+/* Floating timed comments near the top (avatar, nickname, body — no timestamp) */
+html.m .mfp-comment-stage {
+  position: absolute;
+  top: calc(var(--m-safe-top) + 60px);
+  left: 16px;
+  right: 16px;
+  z-index: 4;
+  display: grid;
+  place-items: start center;
+  pointer-events: none;
+  transition: opacity 0.24s ease, transform 0.24s ease;
+}
+html.m .mfp-comment-stage.is-dimmed {
+  opacity: 0.34;
+  transform: translate3d(0, -4px, 0) scale(0.97);
+}
+html.m .mfp-comment-bubble {
+  grid-area: 1 / 1;
+  max-width: min(332px, 100%);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px 8px 9px;
+  border-radius: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05) 55%, rgba(255, 255, 255, 0.1)),
+    color-mix(in srgb, var(--mfp-accent) 16%, rgba(16, 14, 28, 0.54));
+  backdrop-filter: blur(24px) saturate(1.85);
+  -webkit-backdrop-filter: blur(24px) saturate(1.85);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.24),
+    0 12px 28px -10px rgba(0, 0, 0, 0.56);
+}
+html.m .mfp-comment-bubble.is-entering {
+  animation: mfpCommentIn 0.38s cubic-bezier(0.22, 1.22, 0.36, 1) both;
+}
+html.m .mfp-comment-bubble.is-popping {
+  animation: mfpBubblePop 0.26s cubic-bezier(0.4, 0, 1, 1) both;
+}
+@keyframes mfpCommentIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -12px, 0) scale(0.86);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+html.m .mfp-comment-avatar-wrap {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  background: color-mix(in srgb, var(--mfp-accent) 44%, rgba(24, 20, 42, 0.9));
+  display: grid;
+  place-items: center;
+}
+html.m .mfp-comment-avatar {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+html.m .mfp-comment-avatar-fallback {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: rgba(255, 255, 255, 0.95);
+  line-height: 1;
+}
+html.m .mfp-comment-content {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+html.m .mfp-comment-user {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: rgba(255, 255, 255, 0.68);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html.m .mfp-comment-body {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.28;
+  color: rgba(255, 255, 255, 0.96);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+/* Center tap-to-reveal transport [Prev | Play | Next] */
+html.m .mfp-center-stage {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 40dvh;
+  transform: translateY(-50%) scale(0.96);
+  z-index: 4;
+  display: flex;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.26s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+html.m .mfp-center-stage.is-visible {
+  opacity: 1;
+  transform: translateY(-50%) scale(1);
+}
+html.m .mfp-center-stage.is-visible .mfp-transport-slot {
+  pointer-events: auto;
+}
+html.m .mfp-transport-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 22px;
+  height: 80px;
+  padding: 0 12px;
+  pointer-events: none;
+}
+html.m .mfp-transport-side,
+html.m .mfp-transport-play {
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05) 58%, rgba(255, 255, 255, 0.1)),
+    rgba(18, 16, 28, 0.34);
+  backdrop-filter: blur(22px) saturate(1.75);
+  -webkit-backdrop-filter: blur(22px) saturate(1.75);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 12px 30px -10px rgba(0, 0, 0, 0.55);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  transition: transform 0.14s ease;
+}
+html.m .mfp-transport-side {
+  width: 54px;
+  height: 54px;
+}
+html.m .mfp-transport-play {
+  width: 78px;
+  height: 78px;
+}
+html.m .mfp-transport-side:active,
+html.m .mfp-transport-play:active {
+  transform: scale(0.92);
+}
+
+/* Synced lyrics floating bubbles stage */
+html.m .mfp-bubbles-stage {
+  position: relative;
+  z-index: 3;
+  margin: auto 16px 18px;
+  min-height: 76px;
+  display: grid;
+  place-items: end center;
+  pointer-events: none;
+  transition: opacity 0.24s ease, transform 0.24s ease;
+}
+html.m .mfp-bubbles-stage.is-dimmed {
+  opacity: 0.22;
+  transform: scale(0.96);
+}
+html.m .mfp-bubbles-group {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+html.m .mfp-lyric-bubble {
+  padding: 8px 15px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05) 55%, rgba(255, 255, 255, 0.1)),
+    color-mix(in srgb, var(--mfp-accent) 18%, rgba(16, 14, 28, 0.44));
+  backdrop-filter: blur(22px) saturate(1.85);
+  -webkit-backdrop-filter: blur(22px) saturate(1.85);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.22),
+    0 10px 26px -10px rgba(0, 0, 0, 0.5);
+  font-size: 15.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+  display: inline-flex;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+}
+html.m .mfp-lyric-bubble.is-sweeping {
+  border-color: color-mix(in srgb, var(--mfp-accent-2) 56%, rgba(255, 255, 255, 0.36));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 8px 24px -8px color-mix(in srgb, var(--mfp-accent) 55%, transparent);
+}
+html.m .mfp-bubbles-group.is-entering .mfp-lyric-bubble {
+  animation: mfpBubbleIn 0.4s cubic-bezier(0.22, 1.24, 0.36, 1) calc(var(--bi, 0) * 65ms) both;
+}
+html.m .mfp-bubbles-group.is-popping .mfp-lyric-bubble {
+  animation: mfpBubblePop 0.26s cubic-bezier(0.4, 0, 1, 1) calc(var(--bi, 0) * 24ms) both;
+}
+@keyframes mfpBubbleIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0) scale(0.84);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+@keyframes mfpBubblePop {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0px);
+  }
+  35% {
+    opacity: 0.92;
+    transform: scale(1.1);
+    filter: blur(0.6px);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.66) translate3d(0, -6px, 0);
+    filter: blur(6px);
+  }
+}
+
+/* Smooth left-to-right running character highlight (no crumbling/falling) */
+html.m .mfp-lchar {
+  display: inline-block;
+  color: rgba(255, 255, 255, 0.46);
+  transition: color 0.14s ease, text-shadow 0.14s ease, transform 0.14s ease;
+}
+html.m .mfp-lchar.sung {
+  color: #fff;
+  text-shadow: 0 0 12px color-mix(in srgb, var(--mfp-accent-2) 55%, rgba(255, 255, 255, 0.42));
+}
+html.m .mfp-lchar.head {
+  color: #fff;
+  transform: translate3d(0, -1px, 0) scale(1.06);
+  text-shadow:
+    0 0 10px rgba(255, 255, 255, 0.85),
+    0 0 18px color-mix(in srgb, var(--mfp-accent) 85%, #fff);
+}
+
+/* Bottom always-visible dock (progress + meta + source pill) */
+html.m .mfp-bottom-dock {
+  position: relative;
+  z-index: 4;
+  padding: 0 18px calc(max(var(--m-safe-bottom), 14px) + 10px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Cover-adapted shimmering gradient progress slider */
+html.m .mfp-seek-wrap {
+  padding: 10px 0 2px;
+  cursor: pointer;
+  touch-action: none;
+}
+html.m .mfp-seek-track {
+  position: relative;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  overflow: visible;
+}
+html.m .mfp-seek-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--mfp-accent-2) 64%, #fff) 0%,
+    var(--mfp-accent) 48%,
+    color-mix(in srgb, var(--mfp-accent-2) 86%, #fff) 100%
+  );
+  background-size: 200% 100%;
+  animation: mfpGradShift 4.5s ease-in-out infinite alternate;
+  box-shadow: 0 0 12px color-mix(in srgb, var(--mfp-accent) 68%, transparent);
+}
+@keyframes mfpGradShift {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 100% 50%;
+  }
+}
+html.m .mfp-seek-thumb {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #fff;
+  transform: translate(-50%, -50%);
+  box-shadow:
+    0 0 8px rgba(255, 255, 255, 0.8),
+    0 0 16px color-mix(in srgb, var(--mfp-accent) 75%, transparent);
+  transition: transform 0.12s ease;
+}
+html.m .mfp-seek-wrap.is-scrubbing .mfp-seek-thumb {
+  transform: translate(-50%, -50%) scale(1.3);
+}
+html.m .mfp-times {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+/* Title / Artist + Like / More row */
+html.m .mfp-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+html.m .mfp-meta-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+html.m .mfp-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 23px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: #fff;
+}
+html.m .mfp-title > span:first-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html.m .mfp-artist {
+  font-size: 15.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.68);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html.m .mfp-artist .artist-link {
+  color: inherit;
+}
+html.m .mfp-meta-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+/* Bottom "Сейчас играет из ..." Liquid Glass capsule */
+html.m .mfp-source-slot {
+  width: 100%;
+  height: 54px;
+}
+html.m .mfp-source-pill {
+  width: 100%;
+  height: 100%;
+  padding: 0 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.04) 55%, rgba(255, 255, 255, 0.08)),
+    rgba(18, 16, 28, 0.44);
+  backdrop-filter: blur(24px) saturate(1.85);
+  -webkit-backdrop-filter: blur(24px) saturate(1.85);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.2),
+    0 10px 26px -10px rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  text-align: left;
+  color: #fff;
+}
+html.m .mfp-source-pill:active {
+  transform: scale(0.985);
+}
+html.m .mfp-source-wave {
+  color: rgba(255, 255, 255, 0.74);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+html.m .mfp-source-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+html.m .mfp-source-text small {
+  font-size: 11px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.58);
+}
+html.m .mfp-source-text strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html.m .mfp-source-chevron {
+  font-size: 20px;
+  line-height: 1;
+  color: rgba(255, 255, 255, 0.56);
+  flex-shrink: 0;
+}
+html.m .mfp-local-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: linear-gradient(135deg, #6c63ff, #3586ff);
+  display: inline-block;
+}
+
+/* Queue / Speed / Picker sheet helpers inside MobileFullPlayer */
+html.m .mfp-sheet-speed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+html.m .mfp-sheet-speed-lbl {
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.86);
+}
+html.m .mfp-queue-sheet .fs-queue {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+}
+html.m .mfp-queue-sheet .fs-queue .rp-card.queue {
+  border: 0;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  padding: 0;
+}
+html.m .mfp-queue-sheet .fsq-grabber-btn {
+  display: none;
+}
+html.m .mfp-queue-sheet .q-list {
+  max-height: 46dvh;
+}
+html.m .mfp-picker-sheet .lyrics-manual-search {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 
 
 

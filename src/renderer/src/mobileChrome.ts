@@ -39,6 +39,7 @@ let currentOwner: symbol | null = null
 let activeFilterElement: HTMLElement | null = null
 let activeFilterOwner: symbol | null = null
 let listSheetOpen = false
+let overlayCount = 0
 const listeners = new Set<() => void>()
 
 export function isMobileShell(): boolean {
@@ -91,6 +92,26 @@ export function setMobileListSheetOpen(open: boolean): void {
   if (listSheetOpen === open) return
   listSheetOpen = open
   emit()
+}
+
+export function hasMobileOverlay(): boolean {
+  return overlayCount > 0 || listSheetOpen
+}
+
+/**
+ * Mark a transient mobile modal/sheet as open so native iOS floating chrome
+ * (tab bar, mini-player, corner capsules) hides underneath it.
+ */
+export function useMobileOverlay(active: boolean): void {
+  useEffect(() => {
+    if (!active || !isMobileShell()) return
+    overlayCount += 1
+    emit()
+    return () => {
+      overlayCount = Math.max(0, overlayCount - 1)
+      emit()
+    }
+  }, [active])
 }
 
 /**

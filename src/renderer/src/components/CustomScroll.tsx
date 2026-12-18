@@ -60,6 +60,36 @@ export function CustomScroll({
     return () => ro.disconnect()
   }, [measure])
 
+  // Prevent iOS WKWebView rubber-band pull-down above scrollTop = 0, which drags
+  // top hero artwork/auroras down and exposes a hard horizontal seam at the top.
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view || !document.documentElement.classList.contains('m')) return
+    let startX = 0
+    let startY = 0
+    let startedAtTop = false
+    const onTouchStart = (e: TouchEvent): void => {
+      if (e.touches.length !== 1) return
+      startX = e.touches[0].clientX
+      startY = e.touches[0].clientY
+      startedAtTop = view.scrollTop <= 0
+    }
+    const onTouchMove = (e: TouchEvent): void => {
+      if (!startedAtTop || e.touches.length !== 1 || view.scrollTop > 0) return
+      const dx = e.touches[0].clientX - startX
+      const dy = e.touches[0].clientY - startY
+      if (dy > 2 && Math.abs(dy) > Math.abs(dx)) {
+        e.preventDefault()
+      }
+    }
+    view.addEventListener('touchstart', onTouchStart, { passive: true })
+    view.addEventListener('touchmove', onTouchMove, { passive: false })
+    return () => {
+      view.removeEventListener('touchstart', onTouchStart)
+      view.removeEventListener('touchmove', onTouchMove)
+    }
+  }, [])
+
   function startDrag(e: React.MouseEvent): void {
     e.preventDefault()
     const el = viewRef.current

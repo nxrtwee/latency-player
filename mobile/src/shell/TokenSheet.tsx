@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useT } from '@renderer/i18n'
+import { useMobileOverlay } from '@renderer/mobileChrome'
 import { CloseIcon } from '@renderer/components/Icons'
 import { OAUTH_URL } from '../api/yandex'
 import { setTokenPromptHandler, type TokenRequest } from '../api/tokenRequest'
@@ -28,6 +29,7 @@ export function TokenSheet(): JSX.Element | null {
   // Held in a ref so the unmount cleanup can cancel a request in flight without
   // re-registering the handler on every state change.
   const pending = useRef<TokenRequest | null>(null)
+  useMobileOverlay(req !== null)
 
   useEffect(() => {
     setTokenPromptHandler((r) => {

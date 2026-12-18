@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { usePlayer } from '../store'
 import { MoreIcon, QueueIcon, PlusIcon, CloseIcon } from './Icons'
 import { useT } from '../i18n'
-import { isMobileShell } from '../mobileChrome'
+import { isMobileShell, useMobileOverlay } from '../mobileChrome'
 import type { Track } from '@shared/types'
 
 /**
@@ -24,14 +24,16 @@ export function ListMenu({ tracks }: { tracks: Track[] }): JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
   const phone = isMobileShell()
 
+  useMobileOverlay(phone && open)
+
   useEffect(() => {
-    if (!open) return
+    if (!open || phone) return
     function onDoc(e: MouseEvent): void {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
     }
     document.addEventListener('mousedown', onDoc)
     return () => document.removeEventListener('mousedown', onDoc)
-  }, [open])
+  }, [open, phone])
 
   // Reset to the root view whenever the menu reopens.
   function toggleOpen(): void {

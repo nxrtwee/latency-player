@@ -3,7 +3,6 @@ import { usePlayer } from '@renderer/store'
 import { useT } from '@renderer/i18n'
 import {
   getMobileChromeConfig,
-  getMobileFilterElement,
   getMobileListSheetOpen,
   setMobileListSheetOpen,
   subscribeMobileChrome,
@@ -22,7 +21,6 @@ import {
 } from '@renderer/components/Icons'
 import {
   isNativeIOSPageChromeSupported,
-  onNativeFilterTextChanged,
   onNativePageChromeAction,
   syncNativeFilterBar,
   syncNativePageChrome
@@ -61,7 +59,6 @@ export function MobilePageChrome({ chromeHidden }: { chromeHidden: boolean }): J
   const theme = usePlayer((s) => s.theme)
   const customAccent = usePlayer((s) => s.customAccent)
   const dynamicAccent = usePlayer((s) => s.dynamicAccent)
-  const uiScale = usePlayer((s) => s.uiScale)
 
   const playlists = usePlayer((s) => s.playlists)
   const enqueue = usePlayer((s) => s.enqueue)
@@ -77,7 +74,6 @@ export function MobilePageChrome({ chromeHidden }: { chromeHidden: boolean }): J
   }, [])
 
   const cfg: MobileChromeConfig | null = getMobileChromeConfig()
-  const filterEl = getMobileFilterElement()
   const sheetOpen = getMobileListSheetOpen()
   const nativeIOS = isNativeIOSPageChromeSupported()
 
@@ -129,12 +125,8 @@ export function MobilePageChrome({ chromeHidden }: { chromeHidden: boolean }): J
         else latest?.onPlaylist?.()
       }
     })
-    const unsubFilter = onNativeFilterTextChanged((txt) => {
-      getMobileChromeConfig()?.onFilterChange?.(txt)
-    })
     return () => {
       unsubAct()
-      unsubFilter()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nativeIOS, navBackLen, source, libraryFocus])
@@ -172,79 +164,12 @@ export function MobilePageChrome({ chromeHidden }: { chromeHidden: boolean }): J
     accentHex
   ])
 
-  // Sync floating native Liquid Glass filter bar frame on iOS
+  // Keep the legacy native floating filter bar hidden: the in-DOM glass filter bar
+  // scrolls locked to the hero without frame lag and never overlaps modals/sheets.
   useEffect(() => {
     if (!nativeIOS) return
-    if (chromeHidden || !filterEl || !cfg?.onFilterChange) {
-      syncNativeFilterBar({
-        visible: false,
-        value: '',
-        placeholder: '',
-        alpha: 0
-      })
-      return
-    }
-
-    const scale = Math.min(130, Math.max(80, uiScale || 100)) / 100
-    const sendFrame = (): void => {
-      const latestCfg = getMobileChromeConfig()
-      if (!filterEl.isConnected || !latestCfg?.onFilterChange) {
-        syncNativeFilterBar({ visible: false, value: '', placeholder: '', alpha: 0 })
-        return
-      }
-      const r = filterEl.getBoundingClientRect()
-      if (r.width < 40 || r.height < 20) {
-        syncNativeFilterBar({
-          visible: false,
-          value: latestCfg.filterValue ?? '',
-          placeholder: latestCfg.filterPlaceholder ?? '',
-          alpha: 0
-        })
-        return
-      }
-      const safeTopStr = getComputedStyle(document.documentElement).getPropertyValue('--m-safe-top')
-      const safeTop = parseFloat(safeTopStr) || 0
-      const topLimit = safeTop + 44
-      const alpha =
-        r.top >= topLimit + 18 ? 1 : r.top <= topLimit ? 0 : (r.top - topLimit) / 18
-      syncNativeFilterBar({
-        visible: alpha > 0.02,
-        value: latestCfg.filterValue ?? '',
-        placeholder: latestCfg.filterPlaceholder ?? '',
-        alpha,
-        frame: {
-          x: Math.round(r.left * scale * 10) / 10,
-          y: Math.round(r.top * scale * 10) / 10,
-          width: Math.round(r.width * scale * 10) / 10,
-          height: Math.round(r.height * scale * 10) / 10
-        }
-      })
-    }
-
-    sendFrame()
-    const scroller = filterEl.closest('.cscroll-view')
-    const onScroll = (): void => sendFrame()
-    scroller?.addEventListener('scroll', onScroll, { passive: true })
-    window.addEventListener('resize', onScroll)
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sendFrame) : null
-    ro?.observe(filterEl)
-
-    // Track slide-in animation smoothly for 440ms
-    let raf = 0
-    const endAt = performance.now() + 440
-    const tick = (): void => {
-      sendFrame()
-      if (performance.now() < endAt) raf = requestAnimationFrame(tick)
-    }
-    raf = requestAnimationFrame(tick)
-
-    return () => {
-      cancelAnimationFrame(raf)
-      scroller?.removeEventListener('scroll', onScroll)
-      window.removeEventListener('resize', onScroll)
-      ro?.disconnect()
-    }
-  }, [nativeIOS, chromeHidden, filterEl, cfg?.filterValue, cfg?.filterPlaceholder, cfg?.onFilterChange, uiScale])
+    syncNativeFilterBar({ visible: false, value: '', placeholder: '', alpha: 0 })
+  }, [nativeIOS])
 
   const hasLeftAction = Boolean(cfg?.onShuffle || cfg?.downloadMode)
   const hasRightAction = Boolean(cfg?.playlistMode)

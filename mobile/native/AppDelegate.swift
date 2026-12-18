@@ -1116,9 +1116,12 @@ final class NativePlayer: NSObject {
 
     func play() {
         isPlaying = true
-        player?.play()
-        if abs(targetSpeed - 1.0) > 0.005 {
-            player?.rate = targetSpeed
+        guard let av = player else { return }
+        if av.timeControlStatus != .playing {
+            av.play()
+        }
+        if abs(targetSpeed - 1.0) > 0.005, abs(av.rate - targetSpeed) > 0.005 {
+            av.rate = targetSpeed
         }
         bridge?.sendEvent("playingChange", id: id, data: ["playing": true])
         syncLockScreen(force: true)
@@ -1554,9 +1557,22 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
     private var players: [String: NativePlayer] = [:]
     var activePlayerId: String?
 
+    private var destroyedPlayerIds: Set<String> = []
+    private static var isAudioSessionConfigured = false
+
     var activePlayer: NativePlayer? {
         if let id = activePlayerId, let p = players[id] { return p }
         return players.values.first
+    }
+
+    func hasAnyActivelyPlayingPlayer() -> Bool {
+        if players.values.contains(where: { $0.isActivelyPlaying() }) {
+            return true
+        }
+        if let ywp = ytmWebPlayer, ywp.isActive, ywp.isCurrentlyPlaying {
+            return true
+        }
+        return false
     }
 
     private var currentDuration: Double = 0
@@ -1572,10 +1588,12 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
     private var pauseHandler: NSObjectProtocol?
     private var togglePlayPauseHandler: NSObjectProtocol?
     private var likeHandler: NSObjectProtocol?
+    private var seekHandler: NSObjectProtocol?
     private var capsuleTabBar: NativeCapsuleTabBar?
     private var miniPlayerCapsule: NativeMiniPlayerCapsule?
     private var pageChrome: NativePageChrome?
     private var filterGlassBar: NativeFilterGlassBar?
+    private var fullPlayerOverlay: NativeFullPlayerOverlay?
     private var ytmWebPlayer: NativeYtmWebPlayer?
     private lazy var ephemeralYtmSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -1590,6 +1608,9 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
     func install(on webView: WKWebView) {
         self.webView = webView
         webView.allowsLinkPreview = false
+        webView.scrollView.bounces = false
+        webView.scrollView.alwaysBounceVertical = false
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.configuration.userContentController.add(self, name: Self.handlerName)
         LocalOfflineServer.shared.ensureStarted()
         setupRemoteCommands()
@@ -1678,6 +1699,23 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
         return bar
     }
 
+    private func ensureFullPlayerOverlay() -> NativeFullPlayerOverlay? {
+        if let fp = fullPlayerOverlay { return fp }
+        guard let wv = webView, let host = wv.superview ?? AppDelegate.shared?.window?.rootViewController?.view else {
+            return nil
+        }
+        let fp = NativeFullPlayerOverlay()
+        fp.isHidden = true
+        fp.alpha = 0
+        fp.onAction = { [weak self] act in
+            self?.sendEvent("fullPlayerAction", data: ["act": act])
+        }
+        host.addSubview(fp)
+        fp.installConstraints(in: host)
+        fullPlayerOverlay = fp
+        return fp
+    }
+
     private func player(for id: String) -> NativePlayer {
         if let existing = players[id] { return existing }
         let p = NativePlayer(id: id, bridge: self)
@@ -1727,8 +1765,11 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
             let p = player(for: handleId)
             p.loadBase64(b64, mimeType: mime)
         case "play":
+            guard !destroyedPlayerIds.contains(handleId) else { return }
             Self.activatePlaybackSession()
-            if let p = players[handleId] {
+            if body["id"] != nil {
+                player(for: handleId).play()
+            } else if let p = players[handleId] {
                 p.play()
             } else {
                 activePlayer?.play()
@@ -1736,7 +1777,7 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
         case "pause":
             if let p = players[handleId] {
                 p.pause()
-            } else {
+            } else if body["id"] == nil {
                 activePlayer?.pause()
             }
         case "seek":
@@ -1744,35 +1785,43 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
                 players[handleId]?.seek(to: time)
             }
         case "setVolume":
+            guard !destroyedPlayerIds.contains(handleId) else { return }
             let volNum = (body["volume"] as? NSNumber)?.floatValue ?? (body["volume"] as? Double).map(Float.init)
             if let vol = volNum {
-                players[handleId]?.setMasterVolume(vol)
+                let p = body["id"] != nil ? player(for: handleId) : players[handleId]
+                p?.setMasterVolume(vol)
             }
         case "fade":
+            guard !destroyedPlayerIds.contains(handleId) else { return }
             let targetNum = (body["target"] as? NSNumber)?.floatValue ?? (body["target"] as? Double).map(Float.init) ?? 1.0
             let durNum = (body["duration"] as? NSNumber)?.doubleValue ?? body["duration"] as? Double ?? 0.0
-            players[handleId]?.setFade(to: targetNum, duration: durNum)
+            let p = body["id"] != nil ? player(for: handleId) : players[handleId]
+            p?.setFade(to: targetNum, duration: durNum)
         case "setSpeed":
+            guard !destroyedPlayerIds.contains(handleId) else { return }
             let spd = (body["speed"] as? NSNumber)?.doubleValue ?? body["speed"] as? Double ?? 1.0
             SpeedSettings.shared.update(speed: spd)
-            players[handleId]?.setSpeed(Float(spd))
-            if players[handleId] == nil, let ap = activePlayer {
+            let p = body["id"] != nil ? player(for: handleId) : players[handleId]
+            p?.setSpeed(Float(spd))
+            if p == nil, let ap = activePlayer {
                 ap.setSpeed(Float(spd))
             }
             if let ywp = ytmWebPlayer, ywp.isActive {
                 DispatchQueue.main.async { ywp.setSpeedForActive(Float(spd)) }
             }
         case "setActive":
+            guard !destroyedPlayerIds.contains(handleId) else { return }
             activePlayerId = handleId
             if let ap = activePlayer {
                 syncPlayerProgress(position: ap.currentTime(), playing: ap.isActivelyPlaying(), duration: ap.duration())
             }
         case "destroy":
+            destroyedPlayerIds.insert(handleId)
             if let p = players.removeValue(forKey: handleId) {
                 p.teardown()
             }
             if activePlayerId == handleId {
-                activePlayerId = players.keys.first
+                activePlayerId = players.values.first(where: { $0.isPlaying })?.id ?? players.keys.first
                 if let ap = activePlayer {
                     syncPlayerProgress(position: ap.currentTime(), playing: ap.isActivelyPlaying(), duration: ap.duration())
                 }
@@ -1925,6 +1974,34 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
                     frame: frameDict
                 )
             }
+        case "setFullPlayerState":
+            let visible = body["visible"] as? Bool ?? false
+            let transportVisible = body["transportVisible"] as? Bool ?? false
+            let playing = body["playing"] as? Bool ?? false
+            let liked = body["liked"] as? Bool ?? false
+            let shuffle = body["shuffle"] as? Bool ?? false
+            let repeatMode = body["repeat"] as? String ?? "off"
+            let sourceProvider = body["sourceProvider"] as? String ?? "local"
+            let sourceLabel = body["sourceLabel"] as? String ?? ""
+            let sourceName = body["sourceName"] as? String ?? ""
+            let accentHex = body["accentHex"] as? String ?? "#ff2e54"
+            let frames = body["frames"] as? [String: Any]
+            DispatchQueue.main.async { [weak self] in
+                guard let fp = self?.ensureFullPlayerOverlay() else { return }
+                fp.applyState(
+                    visible: visible,
+                    transportVisible: transportVisible,
+                    playing: playing,
+                    liked: liked,
+                    shuffle: shuffle,
+                    repeatMode: repeatMode,
+                    sourceProvider: sourceProvider,
+                    sourceLabel: sourceLabel,
+                    sourceName: sourceName,
+                    accentHex: accentHex,
+                    frames: frames
+                )
+            }
         case "resolveYtmStream":
             guard let reqId = body["reqId"] as? String,
                   let videoId = body["videoId"] as? String else { return }
@@ -1970,9 +2047,21 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
     @discardableResult
     static func activatePlaybackSession() -> Bool {
         let session = AVAudioSession.sharedInstance()
+        // Never reconfigure or re-activate the category mid-playback (e.g. when a crossfade
+        // incoming handle starts behind the active player) — calling setCategory on an active
+        // session interrupts CoreAudio momentarily and causes a split-second stutter/stop.
+        let alreadyPlaying = NativeAudioBridge.shared.hasAnyActivelyPlayingPlayer()
+        if isAudioSessionConfigured && session.category == .playback && alreadyPlaying {
+            return true
+        }
         do {
-            try session.setCategory(.playback, mode: .default, options: [])
-            try session.setActive(true)
+            if !isAudioSessionConfigured || session.category != .playback || session.mode != .default {
+                try session.setCategory(.playback, mode: .default, options: [])
+                isAudioSessionConfigured = true
+            }
+            if !alreadyPlaying {
+                try session.setActive(true)
+            }
             return true
         } catch {
             NativeAudioBridge.shared.reportError("audio session: \(error.localizedDescription)")
@@ -1994,7 +2083,27 @@ class NativeAudioBridge: NSObject, WKScriptMessageHandler {
         let cc = MPRemoteCommandCenter.shared()
         cc.skipForwardCommand.isEnabled = false
         cc.skipBackwardCommand.isEnabled = false
-        cc.changePlaybackPositionCommand.isEnabled = false
+        cc.changePlaybackPositionCommand.isEnabled = true
+        seekHandler = cc.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let self = self,
+                  let posEvent = event as? MPChangePlaybackPositionCommandEvent else {
+                return .commandFailed
+            }
+            let targetPos = max(0, posEvent.positionTime)
+            if let ap = self.activePlayer {
+                ap.seek(to: targetPos)
+                self.updateNowPlayingProgress(position: targetPos, playing: ap.isActivelyPlaying(), duration: nil)
+                self.sendEvent("remoteSeek", data: ["position": targetPos, "nativeHandled": true])
+            } else if let ywp = self.ytmWebPlayer, ywp.isActive {
+                DispatchQueue.main.async { ywp.seekActive(to: targetPos) }
+                self.updateNowPlayingProgress(position: targetPos, playing: ywp.isCurrentlyPlaying, duration: nil)
+                self.sendEvent("remoteSeek", data: ["position": targetPos, "nativeHandled": true])
+            } else {
+                self.updateNowPlayingProgress(position: targetPos, playing: true, duration: nil)
+                self.sendEvent("remoteSeek", data: ["position": targetPos, "nativeHandled": false])
+            }
+            return .success
+        } as? NSObjectProtocol
         playHandler = cc.playCommand.addTarget { [weak self] _ in
             if let ap = self?.activePlayer {
                 ap.play()
@@ -4463,6 +4572,703 @@ final class NativeFilterGlassBar: UIView, UITextFieldDelegate {
     }
 }
 
+// MARK: - NativeFullPlayerOverlay (iOS 26+ Liquid Glass controls for MobileFullPlayer)
+
+final class NativeFullPlayerOverlay: UIView {
+    var onAction: ((String) -> Void)?
+
+    private let closeWrap = UIView()
+    private let closeBtn = UIButton(type: .system)
+
+    private let topPillWrap = UIView()
+    private let topPillStack = UIStackView()
+    private let shuffleBtn = UIButton(type: .system)
+    private let repeatBtn = UIButton(type: .system)
+
+    private let transportWrap = UIView()
+    private let prevWrap = UIView()
+    private let prevBtn = UIButton(type: .system)
+    private let playWrap = UIView()
+    private let playBtn = UIButton(type: .system)
+    private let nextWrap = UIView()
+    private let nextBtn = UIButton(type: .system)
+
+    private let likeWrap = UIView()
+    private let likeBtn = UIButton(type: .system)
+    private let moreWrap = UIView()
+    private let moreBtn = UIButton(type: .system)
+
+    private let sourceWrap = UIView()
+    private let sourceBtn = UIButton(type: .system)
+    private let sourceWaveIcon = UIImageView()
+    private let sourceTopLabel = UILabel()
+    private let sourceBadgeIcon = UIImageView()
+    private let sourceNameLabel = UILabel()
+    private let sourceChevronIcon = UIImageView()
+
+    private var accentColor: UIColor = UIColor(red: 1.0, green: 0.18, blue: 0.33, alpha: 1.0)
+    private var overlayVisible = false
+    private var transportShown = false
+    private var currentProvider = ""
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setupView()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupView()
+    }
+
+    func installConstraints(in host: UIView) {
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            topAnchor.constraint(equalTo: host.topAnchor),
+            bottomAnchor.constraint(equalTo: host.bottomAnchor),
+            leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            trailingAnchor.constraint(equalTo: host.trailingAnchor)
+        ])
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, alpha > 0.05 else { return nil }
+        var targets: [UIView] = [closeWrap, topPillWrap, likeWrap, moreWrap, sourceWrap]
+        if transportShown && transportWrap.alpha > 0.05 {
+            targets.append(contentsOf: [prevWrap, playWrap, nextWrap])
+        }
+        for v in targets {
+            guard !v.isHidden, v.alpha > 0.05 else { continue }
+            let local = convert(point, to: v)
+            if v.bounds.contains(local) {
+                return v.hitTest(local, with: event) ?? v
+            }
+        }
+        return nil
+    }
+
+    private func attachGlass(to target: UIView, cornerRadius: CGFloat, tintAlpha: CGFloat = 0.34, styleClear: Bool = false) {
+        target.backgroundColor = .clear
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let glass = UIGlassEffect(style: styleClear ? .clear : .regular)
+            glass.isInteractive = true
+            glass.tintColor = UIColor(red: 0.08, green: 0.07, blue: 0.14, alpha: tintAlpha)
+            let ev = UIVisualEffectView(effect: glass)
+            ev.translatesAutoresizingMaskIntoConstraints = false
+            ev.cornerConfiguration = .capsule()
+            target.cornerConfiguration = .capsule()
+            target.addSubview(ev)
+            NSLayoutConstraint.activate([
+                ev.topAnchor.constraint(equalTo: target.topAnchor),
+                ev.bottomAnchor.constraint(equalTo: target.bottomAnchor),
+                ev.leadingAnchor.constraint(equalTo: target.leadingAnchor),
+                ev.trailingAnchor.constraint(equalTo: target.trailingAnchor)
+            ])
+            return
+        }
+        #endif
+        target.layer.masksToBounds = true
+        target.layer.cornerRadius = cornerRadius
+        target.layer.borderWidth = 1
+        target.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
+        let blur = UIBlurEffect(style: .systemUltraThinMaterialDark)
+        let ev = UIVisualEffectView(effect: blur)
+        ev.translatesAutoresizingMaskIntoConstraints = false
+        ev.contentView.backgroundColor = UIColor(red: 0.06, green: 0.05, blue: 0.11, alpha: 0.44)
+        target.addSubview(ev)
+        NSLayoutConstraint.activate([
+            ev.topAnchor.constraint(equalTo: target.topAnchor),
+            ev.bottomAnchor.constraint(equalTo: target.bottomAnchor),
+            ev.leadingAnchor.constraint(equalTo: target.leadingAnchor),
+            ev.trailingAnchor.constraint(equalTo: target.trailingAnchor)
+        ])
+    }
+
+    private func setupView() {
+        backgroundColor = .clear
+
+        // 1. Close (chevron down)
+        addSubview(closeWrap)
+        attachGlass(to: closeWrap, cornerRadius: 21, tintAlpha: 0.32)
+        closeBtn.translatesAutoresizingMaskIntoConstraints = false
+        closeBtn.tintColor = .white
+        closeBtn.setImage(Self.makeChevronDownImage(), for: .normal)
+        closeBtn.addTarget(self, action: #selector(onCloseTap), for: .touchUpInside)
+        closeWrap.addSubview(closeBtn)
+        NSLayoutConstraint.activate([
+            closeBtn.topAnchor.constraint(equalTo: closeWrap.topAnchor),
+            closeBtn.bottomAnchor.constraint(equalTo: closeWrap.bottomAnchor),
+            closeBtn.leadingAnchor.constraint(equalTo: closeWrap.leadingAnchor),
+            closeBtn.trailingAnchor.constraint(equalTo: closeWrap.trailingAnchor)
+        ])
+
+        // 2. Top-right pill [Shuffle | Repeat]
+        addSubview(topPillWrap)
+        attachGlass(to: topPillWrap, cornerRadius: 21, tintAlpha: 0.32)
+        topPillStack.translatesAutoresizingMaskIntoConstraints = false
+        topPillStack.axis = .horizontal
+        topPillStack.alignment = .center
+        topPillStack.distribution = .fillEqually
+        topPillWrap.addSubview(topPillStack)
+
+        shuffleBtn.tintColor = .white
+        shuffleBtn.setImage(Self.makeShuffleImage(), for: .normal)
+        shuffleBtn.addTarget(self, action: #selector(onShuffleTap), for: .touchUpInside)
+        repeatBtn.tintColor = .white
+        repeatBtn.setImage(Self.makeRepeatImage(one: false), for: .normal)
+        repeatBtn.addTarget(self, action: #selector(onRepeatTap), for: .touchUpInside)
+        topPillStack.addArrangedSubview(shuffleBtn)
+        topPillStack.addArrangedSubview(repeatBtn)
+        NSLayoutConstraint.activate([
+            topPillStack.topAnchor.constraint(equalTo: topPillWrap.topAnchor),
+            topPillStack.bottomAnchor.constraint(equalTo: topPillWrap.bottomAnchor),
+            topPillStack.leadingAnchor.constraint(equalTo: topPillWrap.leadingAnchor, constant: 4),
+            topPillStack.trailingAnchor.constraint(equalTo: topPillWrap.trailingAnchor, constant: -4)
+        ])
+
+        // 3. Center auto-hiding transport [Prev | Play/Pause | Next]
+        transportWrap.backgroundColor = .clear
+        transportWrap.alpha = 0
+        transportWrap.isHidden = true
+        transportWrap.isUserInteractionEnabled = false
+        addSubview(transportWrap)
+
+        transportWrap.addSubview(prevWrap)
+        attachGlass(to: prevWrap, cornerRadius: 27, tintAlpha: 0.28, styleClear: true)
+        prevBtn.translatesAutoresizingMaskIntoConstraints = false
+        prevBtn.tintColor = .white
+        prevBtn.setImage(Self.makeSkipImage(next: false, size: 22), for: .normal)
+        prevBtn.addTarget(self, action: #selector(onPrevTap), for: .touchUpInside)
+        prevWrap.addSubview(prevBtn)
+        NSLayoutConstraint.activate([
+            prevBtn.topAnchor.constraint(equalTo: prevWrap.topAnchor),
+            prevBtn.bottomAnchor.constraint(equalTo: prevWrap.bottomAnchor),
+            prevBtn.leadingAnchor.constraint(equalTo: prevWrap.leadingAnchor),
+            prevBtn.trailingAnchor.constraint(equalTo: prevWrap.trailingAnchor)
+        ])
+
+        transportWrap.addSubview(playWrap)
+        attachGlass(to: playWrap, cornerRadius: 40, tintAlpha: 0.34, styleClear: true)
+        playBtn.translatesAutoresizingMaskIntoConstraints = false
+        playBtn.tintColor = .white
+        playBtn.setImage(Self.makePlayPauseImage(playing: false), for: .normal)
+        playBtn.addTarget(self, action: #selector(onPlayTap), for: .touchUpInside)
+        playWrap.addSubview(playBtn)
+        NSLayoutConstraint.activate([
+            playBtn.topAnchor.constraint(equalTo: playWrap.topAnchor),
+            playBtn.bottomAnchor.constraint(equalTo: playWrap.bottomAnchor),
+            playBtn.leadingAnchor.constraint(equalTo: playWrap.leadingAnchor),
+            playBtn.trailingAnchor.constraint(equalTo: playWrap.trailingAnchor)
+        ])
+
+        transportWrap.addSubview(nextWrap)
+        attachGlass(to: nextWrap, cornerRadius: 27, tintAlpha: 0.28, styleClear: true)
+        nextBtn.translatesAutoresizingMaskIntoConstraints = false
+        nextBtn.tintColor = .white
+        nextBtn.setImage(Self.makeSkipImage(next: true, size: 22), for: .normal)
+        nextBtn.addTarget(self, action: #selector(onNextTap), for: .touchUpInside)
+        nextWrap.addSubview(nextBtn)
+        NSLayoutConstraint.activate([
+            nextBtn.topAnchor.constraint(equalTo: nextWrap.topAnchor),
+            nextBtn.bottomAnchor.constraint(equalTo: nextWrap.bottomAnchor),
+            nextBtn.leadingAnchor.constraint(equalTo: nextWrap.leadingAnchor),
+            nextBtn.trailingAnchor.constraint(equalTo: nextWrap.trailingAnchor)
+        ])
+
+        // 4. Like & More circles
+        addSubview(likeWrap)
+        attachGlass(to: likeWrap, cornerRadius: 21, tintAlpha: 0.3)
+        likeBtn.translatesAutoresizingMaskIntoConstraints = false
+        likeBtn.tintColor = .white
+        likeBtn.setImage(Self.makeHeartImage(filled: false), for: .normal)
+        likeBtn.addTarget(self, action: #selector(onLikeTap), for: .touchUpInside)
+        likeWrap.addSubview(likeBtn)
+        NSLayoutConstraint.activate([
+            likeBtn.topAnchor.constraint(equalTo: likeWrap.topAnchor),
+            likeBtn.bottomAnchor.constraint(equalTo: likeWrap.bottomAnchor),
+            likeBtn.leadingAnchor.constraint(equalTo: likeWrap.leadingAnchor),
+            likeBtn.trailingAnchor.constraint(equalTo: likeWrap.trailingAnchor)
+        ])
+
+        addSubview(moreWrap)
+        attachGlass(to: moreWrap, cornerRadius: 21, tintAlpha: 0.3)
+        moreBtn.translatesAutoresizingMaskIntoConstraints = false
+        moreBtn.tintColor = .white
+        moreBtn.setImage(Self.makeMoreImage(), for: .normal)
+        moreBtn.addTarget(self, action: #selector(onMoreTap), for: .touchUpInside)
+        moreWrap.addSubview(moreBtn)
+        NSLayoutConstraint.activate([
+            moreBtn.topAnchor.constraint(equalTo: moreWrap.topAnchor),
+            moreBtn.bottomAnchor.constraint(equalTo: moreWrap.bottomAnchor),
+            moreBtn.leadingAnchor.constraint(equalTo: moreWrap.leadingAnchor),
+            moreBtn.trailingAnchor.constraint(equalTo: moreWrap.trailingAnchor)
+        ])
+
+        // 5. Bottom "Playing from <Service>" capsule
+        addSubview(sourceWrap)
+        attachGlass(to: sourceWrap, cornerRadius: 28, tintAlpha: 0.36)
+
+        sourceWaveIcon.translatesAutoresizingMaskIntoConstraints = false
+        sourceWaveIcon.tintColor = UIColor.white.withAlphaComponent(0.74)
+        sourceWaveIcon.image = Self.makeWaveBarsImage()
+        sourceWaveIcon.contentMode = .scaleAspectFit
+        sourceWaveIcon.isUserInteractionEnabled = false
+
+        sourceTopLabel.translatesAutoresizingMaskIntoConstraints = false
+        sourceTopLabel.font = UIFont.systemFont(ofSize: 11, weight: .medium)
+        sourceTopLabel.textColor = UIColor.white.withAlphaComponent(0.58)
+        sourceTopLabel.isUserInteractionEnabled = false
+
+        sourceBadgeIcon.translatesAutoresizingMaskIntoConstraints = false
+        sourceBadgeIcon.contentMode = .scaleAspectFit
+        sourceBadgeIcon.isUserInteractionEnabled = false
+
+        sourceNameLabel.translatesAutoresizingMaskIntoConstraints = false
+        sourceNameLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        sourceNameLabel.textColor = .white
+        sourceNameLabel.lineBreakMode = .byTruncatingTail
+        sourceNameLabel.isUserInteractionEnabled = false
+
+        sourceChevronIcon.translatesAutoresizingMaskIntoConstraints = false
+        sourceChevronIcon.tintColor = UIColor.white.withAlphaComponent(0.56)
+        sourceChevronIcon.image = Self.makeChevronRightImage()
+        sourceChevronIcon.contentMode = .scaleAspectFit
+        sourceChevronIcon.isUserInteractionEnabled = false
+
+        sourceBtn.translatesAutoresizingMaskIntoConstraints = false
+        sourceBtn.backgroundColor = .clear
+        sourceBtn.addTarget(self, action: #selector(onSourceTap), for: .touchUpInside)
+
+        sourceWrap.addSubview(sourceWaveIcon)
+        sourceWrap.addSubview(sourceTopLabel)
+        sourceWrap.addSubview(sourceBadgeIcon)
+        sourceWrap.addSubview(sourceNameLabel)
+        sourceWrap.addSubview(sourceChevronIcon)
+        sourceWrap.addSubview(sourceBtn)
+
+        NSLayoutConstraint.activate([
+            sourceWaveIcon.leadingAnchor.constraint(equalTo: sourceWrap.leadingAnchor, constant: 18),
+            sourceWaveIcon.centerYAnchor.constraint(equalTo: sourceWrap.centerYAnchor),
+            sourceWaveIcon.widthAnchor.constraint(equalToConstant: 20),
+            sourceWaveIcon.heightAnchor.constraint(equalToConstant: 20),
+
+            sourceTopLabel.leadingAnchor.constraint(equalTo: sourceWaveIcon.trailingAnchor, constant: 14),
+            sourceTopLabel.topAnchor.constraint(equalTo: sourceWrap.topAnchor, constant: 10),
+            sourceTopLabel.trailingAnchor.constraint(lessThanOrEqualTo: sourceChevronIcon.leadingAnchor, constant: -10),
+
+            sourceBadgeIcon.leadingAnchor.constraint(equalTo: sourceTopLabel.leadingAnchor),
+            sourceBadgeIcon.topAnchor.constraint(equalTo: sourceTopLabel.bottomAnchor, constant: 3),
+            sourceBadgeIcon.widthAnchor.constraint(equalToConstant: 16),
+            sourceBadgeIcon.heightAnchor.constraint(equalToConstant: 16),
+
+            sourceNameLabel.leadingAnchor.constraint(equalTo: sourceBadgeIcon.trailingAnchor, constant: 7),
+            sourceNameLabel.centerYAnchor.constraint(equalTo: sourceBadgeIcon.centerYAnchor),
+            sourceNameLabel.trailingAnchor.constraint(lessThanOrEqualTo: sourceChevronIcon.leadingAnchor, constant: -10),
+
+            sourceChevronIcon.trailingAnchor.constraint(equalTo: sourceWrap.trailingAnchor, constant: -18),
+            sourceChevronIcon.centerYAnchor.constraint(equalTo: sourceWrap.centerYAnchor),
+            sourceChevronIcon.widthAnchor.constraint(equalToConstant: 14),
+            sourceChevronIcon.heightAnchor.constraint(equalToConstant: 14),
+
+            sourceBtn.topAnchor.constraint(equalTo: sourceWrap.topAnchor),
+            sourceBtn.bottomAnchor.constraint(equalTo: sourceWrap.bottomAnchor),
+            sourceBtn.leadingAnchor.constraint(equalTo: sourceWrap.leadingAnchor),
+            sourceBtn.trailingAnchor.constraint(equalTo: sourceWrap.trailingAnchor)
+        ])
+    }
+
+    private static func rect(from dict: [String: Any]?, key: String) -> CGRect? {
+        guard let sub = dict?[key] as? [String: Any],
+              let x = (sub["x"] as? NSNumber)?.doubleValue,
+              let y = (sub["y"] as? NSNumber)?.doubleValue,
+              let w = (sub["width"] as? NSNumber)?.doubleValue,
+              let h = (sub["height"] as? NSNumber)?.doubleValue,
+              w > 4, h > 4 else { return nil }
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    func applyState(
+        visible: Bool,
+        transportVisible: Bool,
+        playing: Bool,
+        liked: Bool,
+        shuffle: Bool,
+        repeatMode: String,
+        sourceProvider: String,
+        sourceLabel: String,
+        sourceName: String,
+        accentHex: String,
+        frames: [String: Any]?
+    ) {
+        if let parsed = NativeCapsuleTabBar.color(fromHex: accentHex) {
+            accentColor = parsed
+        }
+
+        UIView.performWithoutAnimation {
+            if let r = Self.rect(from: frames, key: "close"), closeWrap.frame != r {
+                closeWrap.frame = r
+            }
+            if let r = Self.rect(from: frames, key: "topPill"), topPillWrap.frame != r {
+                topPillWrap.frame = r
+            }
+            if let r = Self.rect(from: frames, key: "like"), likeWrap.frame != r {
+                likeWrap.frame = r
+            }
+            if let r = Self.rect(from: frames, key: "more"), moreWrap.frame != r {
+                moreWrap.frame = r
+            }
+            if let r = Self.rect(from: frames, key: "source"), sourceWrap.frame != r {
+                sourceWrap.frame = r
+            }
+            if let r = Self.rect(from: frames, key: "transport") {
+                if transportWrap.frame != r {
+                    transportWrap.frame = r
+                }
+                let playD = min(82, max(64, r.height))
+                let sideD = min(58, max(46, playD * 0.68))
+                let gap: CGFloat = min(28, max(14, (r.width - playD - sideD * 2) / 2))
+                let totalW = sideD * 2 + playD + gap * 2
+                let startX = (r.width - totalW) / 2
+                let cy = r.height / 2
+                prevWrap.frame = CGRect(x: startX, y: cy - sideD / 2, width: sideD, height: sideD)
+                playWrap.frame = CGRect(x: startX + sideD + gap, y: cy - playD / 2, width: playD, height: playD)
+                nextWrap.frame = CGRect(x: startX + sideD + gap + playD + gap, y: cy - sideD / 2, width: sideD, height: sideD)
+            }
+            layoutIfNeeded()
+        }
+
+        shuffleBtn.tintColor = shuffle ? accentColor : .white
+        let repOne = (repeatMode == "one")
+        repeatBtn.setImage(Self.makeRepeatImage(one: repOne), for: .normal)
+        repeatBtn.tintColor = (repeatMode != "off") ? accentColor : .white
+
+        playBtn.setImage(Self.makePlayPauseImage(playing: playing), for: .normal)
+        likeBtn.setImage(Self.makeHeartImage(filled: liked), for: .normal)
+        likeBtn.tintColor = liked ? accentColor : .white
+
+        sourceTopLabel.text = sourceLabel
+        sourceNameLabel.text = sourceName
+        if currentProvider != sourceProvider {
+            currentProvider = sourceProvider
+            sourceBadgeIcon.image = Self.makeProviderBadge(provider: sourceProvider)
+        }
+
+        if transportVisible != transportShown {
+            transportShown = transportVisible
+            if transportVisible {
+                transportWrap.isHidden = false
+                transportWrap.isUserInteractionEnabled = true
+                transportWrap.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+                UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                    self.transportWrap.alpha = 1
+                    self.transportWrap.transform = .identity
+                }
+            } else {
+                transportWrap.isUserInteractionEnabled = false
+                UIView.animate(withDuration: 0.30, delay: 0, options: [.curveEaseIn, .allowUserInteraction]) {
+                    self.transportWrap.alpha = 0
+                    self.transportWrap.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+                } completion: { finished in
+                    if finished && !self.transportShown {
+                        self.transportWrap.isHidden = true
+                        self.transportWrap.transform = .identity
+                    }
+                }
+            }
+        }
+
+        if visible != overlayVisible {
+            overlayVisible = visible
+            if visible {
+                isHidden = false
+                UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                    self.alpha = 1
+                }
+            } else {
+                UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseIn]) {
+                    self.alpha = 0
+                } completion: { finished in
+                    if finished && !self.overlayVisible {
+                        self.isHidden = true
+                    }
+                }
+            }
+        }
+    }
+
+    @objc private func onCloseTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onAction?("close")
+    }
+    @objc private func onShuffleTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onAction?("shuffle")
+    }
+    @objc private func onRepeatTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onAction?("repeat")
+    }
+    @objc private func onPrevTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onAction?("prev")
+    }
+    @objc private func onPlayTap() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        onAction?("play")
+    }
+    @objc private func onNextTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onAction?("next")
+    }
+    @objc private func onLikeTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onAction?("like")
+    }
+    @objc private func onMoreTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onAction?("more")
+    }
+    @objc private func onSourceTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onAction?("source")
+    }
+
+    private static func makeChevronDownImage() -> UIImage {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+            UIColor.white.setStroke()
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 4.5, y: 7.5))
+            p.addLine(to: CGPoint(x: 10.0, y: 13.0))
+            p.addLine(to: CGPoint(x: 15.5, y: 7.5))
+            p.lineWidth = 2.0
+            p.lineCapStyle = .round
+            p.lineJoinStyle = .round
+            p.stroke()
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
+    private static func makeChevronRightImage() -> UIImage {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 14, height: 14)).image { _ in
+            UIColor.white.setStroke()
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 5.0, y: 2.5))
+            p.addLine(to: CGPoint(x: 9.5, y: 7.0))
+            p.addLine(to: CGPoint(x: 5.0, y: 11.5))
+            p.lineWidth = 1.7
+            p.lineCapStyle = .round
+            p.lineJoinStyle = .round
+            p.stroke()
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
+    private static func makeShuffleImage() -> UIImage {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+            UIColor.white.setStroke()
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 13.8, y: 4.5))
+            p.addLine(to: CGPoint(x: 17.0, y: 4.5))
+            p.addLine(to: CGPoint(x: 17.0, y: 7.7))
+            p.move(to: CGPoint(x: 3.2, y: 15.5))
+            p.addLine(to: CGPoint(x: 17.0, y: 4.5))
+            p.move(to: CGPoint(x: 13.8, y: 15.5))
+            p.addLine(to: CGPoint(x: 17.0, y: 15.5))
+            p.addLine(to: CGPoint(x: 17.0, y: 12.3))
+            p.move(to: CGPoint(x: 11.5, y: 11.2))
+            p.addLine(to: CGPoint(x: 17.0, y: 15.5))
+            p.move(to: CGPoint(x: 3.2, y: 4.5))
+            p.addLine(to: CGPoint(x: 8.2, y: 8.5))
+            p.lineWidth = 1.75
+            p.lineCapStyle = .round
+            p.lineJoinStyle = .round
+            p.stroke()
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
+    private static func makeRepeatImage(one: Bool) -> UIImage {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+            UIColor.white.setStroke()
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 14.5, y: 3.5))
+            p.addLine(to: CGPoint(x: 17.0, y: 6.0))
+            p.addLine(to: CGPoint(x: 14.5, y: 8.5))
+            p.move(to: CGPoint(x: 3.5, y: 10.0))
+            p.addLine(to: CGPoint(x: 3.5, y: 8.0))
+            p.addQuadCurve(to: CGPoint(x: 5.5, y: 6.0), controlPoint: CGPoint(x: 3.5, y: 6.0))
+            p.addLine(to: CGPoint(x: 16.5, y: 6.0))
+
+            p.move(to: CGPoint(x: 5.5, y: 16.5))
+            p.addLine(to: CGPoint(x: 3.0, y: 14.0))
+            p.addLine(to: CGPoint(x: 5.5, y: 11.5))
+            p.move(to: CGPoint(x: 16.5, y: 10.0))
+            p.addLine(to: CGPoint(x: 16.5, y: 12.0))
+            p.addQuadCurve(to: CGPoint(x: 14.5, y: 14.0), controlPoint: CGPoint(x: 16.5, y: 14.0))
+            p.addLine(to: CGPoint(x: 3.5, y: 14.0))
+            p.lineWidth = 1.75
+            p.lineCapStyle = .round
+            p.lineJoinStyle = .round
+            p.stroke()
+            if one {
+                let oneStr = NSAttributedString(
+                    string: "1",
+                    attributes: [.font: UIFont.systemFont(ofSize: 8.5, weight: .heavy), .foregroundColor: UIColor.white]
+                )
+                oneStr.draw(at: CGPoint(x: 8.0, y: 5.2))
+            }
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
+    private static func makeSkipImage(next: Bool, size: CGFloat) -> UIImage {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { _ in
+            UIColor.white.setFill()
+            let s = size / 22.0
+            let tri = UIBezierPath()
+            if next {
+                tri.move(to: CGPoint(x: 4 * s, y: 4 * s))
+                tri.addLine(to: CGPoint(x: 15 * s, y: 11 * s))
+                tri.addLine(to: CGPoint(x: 4 * s, y: 18 * s))
+                tri.close()
+                tri.fill()
+                UIBezierPath(roundedRect: CGRect(x: 16 * s, y: 4.5 * s, width: 2.6 * s, height: 13 * s), cornerRadius: 1.2 * s).fill()
+            } else {
+                tri.move(to: CGPoint(x: 18 * s, y: 4 * s))
+                tri.addLine(to: CGPoint(x: 7 * s, y: 11 * s))
+                tri.addLine(to: CGPoint(x: 18 * s, y: 18 * s))
+                tri.close()
+                tri.fill()
+                UIBezierPath(roundedRect: CGRect(x: 3.4 * s, y: 4.5 * s, width: 2.6 * s, height: 13 * s), cornerRadius: 1.2 * s).fill()
+            }
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
+    private static func makePlayPauseImage(playing: Bool) -> UIImage {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 30, height: 30)).image { _ in
+            UIColor.white.setFill()
+            if playing {
+                UIBezierPath(roundedRect: CGRect(x: 7.5, y: 5.5, width: 5.2, height: 19), cornerRadius: 2.4).fill()
+                UIBezierPath(roundedRect: CGRect(x: 17.3, y: 5.5, width: 5.2, height: 19), cornerRadius: 2.4).fill()
+            } else {
+                let p = UIBezierPath()
+                p.move(to: CGPoint(x: 8.5, y: 5.0))
+                p.addLine(to: CGPoint(x: 24.5, y: 15.0))
+                p.addLine(to: CGPoint(x: 8.5, y: 25.0))
+                p.close()
+                p.fill()
+            }
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
+    private static func makeHeartImage(filled: Bool) -> UIImage {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 10.0, y: 17.0))
+            p.addCurve(to: CGPoint(x: 2.5, y: 7.8), controlPoint1: CGPoint(x: 5.5, y: 13.8), controlPoint2: CGPoint(x: 2.5, y: 11.2))
+            p.addArc(withCenter: CGPoint(x: 6.25, y: 7.0), radius: 3.75, startAngle: .pi, endAngle: 0, clockwise: true)
+            p.addArc(withCenter: CGPoint(x: 13.75, y: 7.0), radius: 3.75, startAngle: .pi, endAngle: 0, clockwise: true)
+            p.addCurve(to: CGPoint(x: 10.0, y: 17.0), controlPoint1: CGPoint(x: 17.5, y: 11.2), controlPoint2: CGPoint(x: 14.5, y: 13.8))
+            p.close()
+            if filled {
+                UIColor.white.setFill()
+                p.fill()
+            } else {
+                UIColor.white.setStroke()
+                p.lineWidth = 1.75
+                p.lineJoinStyle = .round
+                p.stroke()
+            }
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
+    private static func makeMoreImage() -> UIImage {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+            UIColor.white.setFill()
+            UIBezierPath(ovalIn: CGRect(x: 3.0, y: 8.7, width: 2.6, height: 2.6)).fill()
+            UIBezierPath(ovalIn: CGRect(x: 8.7, y: 8.7, width: 2.6, height: 2.6)).fill()
+            UIBezierPath(ovalIn: CGRect(x: 14.4, y: 8.7, width: 2.6, height: 2.6)).fill()
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
+    private static func makeWaveBarsImage() -> UIImage {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+            UIColor.white.setFill()
+            UIBezierPath(roundedRect: CGRect(x: 2.5, y: 8.0, width: 2.2, height: 6.0), cornerRadius: 1.1).fill()
+            UIBezierPath(roundedRect: CGRect(x: 6.5, y: 4.5, width: 2.2, height: 11.5), cornerRadius: 1.1).fill()
+            UIBezierPath(roundedRect: CGRect(x: 10.5, y: 6.5, width: 2.2, height: 9.0), cornerRadius: 1.1).fill()
+            UIBezierPath(roundedRect: CGRect(x: 14.5, y: 9.5, width: 2.2, height: 5.0), cornerRadius: 1.1).fill()
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
+    private static func makeProviderBadge(provider: String) -> UIImage {
+        return UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).image { _ in
+            switch provider {
+            case "youtube":
+                UIColor(red: 1.0, green: 0.14, blue: 0.22, alpha: 1.0).setFill()
+                UIBezierPath(roundedRect: CGRect(x: 1, y: 2.5, width: 14, height: 11), cornerRadius: 3.2).fill()
+                UIColor.white.setFill()
+                let tri = UIBezierPath()
+                tri.move(to: CGPoint(x: 6.4, y: 5.4))
+                tri.addLine(to: CGPoint(x: 11.0, y: 8.0))
+                tri.addLine(to: CGPoint(x: 6.4, y: 10.6))
+                tri.close()
+                tri.fill()
+            case "spotify":
+                UIColor(red: 0.12, green: 0.84, blue: 0.38, alpha: 1.0).setFill()
+                UIBezierPath(ovalIn: CGRect(x: 1, y: 1, width: 14, height: 14)).fill()
+                UIColor(red: 0.05, green: 0.1, blue: 0.07, alpha: 1.0).setStroke()
+                let arc = UIBezierPath()
+                arc.move(to: CGPoint(x: 4.5, y: 6.4))
+                arc.addQuadCurve(to: CGPoint(x: 11.5, y: 7.1), controlPoint: CGPoint(x: 8.0, y: 5.4))
+                arc.move(to: CGPoint(x: 5.0, y: 8.6))
+                arc.addQuadCurve(to: CGPoint(x: 11.0, y: 9.2), controlPoint: CGPoint(x: 8.0, y: 7.8))
+                arc.move(to: CGPoint(x: 5.6, y: 10.7))
+                arc.addQuadCurve(to: CGPoint(x: 10.3, y: 11.2), controlPoint: CGPoint(x: 8.0, y: 10.1))
+                arc.lineWidth = 1.4
+                arc.lineCapStyle = .round
+                arc.stroke()
+            case "yandex":
+                UIColor(red: 1.0, green: 0.8, blue: 0.1, alpha: 1.0).setFill()
+                UIBezierPath(ovalIn: CGRect(x: 1, y: 1, width: 14, height: 14)).fill()
+                UIColor(red: 0.12, green: 0.1, blue: 0.06, alpha: 1.0).setFill()
+                let star = UIBezierPath()
+                star.move(to: CGPoint(x: 8.2, y: 2.8))
+                star.addLine(to: CGPoint(x: 9.3, y: 6.8))
+                star.addLine(to: CGPoint(x: 13.0, y: 5.4))
+                star.addLine(to: CGPoint(x: 10.0, y: 8.3))
+                star.addLine(to: CGPoint(x: 12.6, y: 11.5))
+                star.addLine(to: CGPoint(x: 8.6, y: 9.8))
+                star.addLine(to: CGPoint(x: 7.3, y: 13.2))
+                star.addLine(to: CGPoint(x: 6.7, y: 9.5))
+                star.addLine(to: CGPoint(x: 3.1, y: 10.2))
+                star.addLine(to: CGPoint(x: 6.1, y: 7.7))
+                star.addLine(to: CGPoint(x: 3.7, y: 4.8))
+                star.addLine(to: CGPoint(x: 7.2, y: 6.6))
+                star.close()
+                star.fill()
+            case "soundcloud":
+                UIColor(red: 1.0, green: 0.36, blue: 0.04, alpha: 1.0).setFill()
+                UIBezierPath(roundedRect: CGRect(x: 1, y: 1, width: 14, height: 14), cornerRadius: 3.8).fill()
+                UIColor.white.setFill()
+                UIBezierPath(roundedRect: CGRect(x: 3.5, y: 7.5, width: 9.0, height: 3.5), cornerRadius: 1.75).fill()
+                UIBezierPath(ovalIn: CGRect(x: 6.2, y: 5.0, width: 4.8, height: 4.8)).fill()
+            default:
+                UIColor(red: 0.42, green: 0.38, blue: 1.0, alpha: 1.0).setFill()
+                UIBezierPath(roundedRect: CGRect(x: 1, y: 1, width: 14, height: 14), cornerRadius: 3.8).fill()
+                UIColor.white.setFill()
+                UIBezierPath(ovalIn: CGRect(x: 5.0, y: 5.0, width: 6.0, height: 6.0)).fill()
+            }
+        }
+    }
+}
+
 // MARK: - NativeYtmWebPlayer (real WKWebView playback on iOS when direct InnerTube is capped/blocked)
 
 final class NativeYtmWebPlayer: NSObject, WKNavigationDelegate {
@@ -4575,6 +5381,10 @@ final class NativeYtmWebPlayer: NSObject, WKNavigationDelegate {
 
     func seek(id: String, to sec: Double) {
         guard activeId == id else { return }
+        pendingSeek = sec
+    }
+
+    func seekActive(to sec: Double) {
         pendingSeek = sec
     }
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { usePlayer, type Source } from '@renderer/store'
 import { CustomScroll } from '@renderer/components/CustomScroll'
 import { TrackList } from '@renderer/components/TrackList'
@@ -13,7 +13,6 @@ import { InfoPage } from '@renderer/components/InfoPage'
 import { ProfilePage } from '@renderer/components/ProfilePage'
 import { CommentsPage } from '@renderer/components/CommentsPage'
 import { MobileLibraryPage } from './MobileLibraryPage'
-import { LyricsView } from '@renderer/components/LyricsView'
 import { Settings } from '@renderer/components/Settings'
 import { Equalizer } from '@renderer/components/Equalizer'
 import { RadioSetup } from '@renderer/components/RadioSetup'
@@ -21,10 +20,15 @@ import { UnavailableTrackModal } from '@renderer/components/UnavailableTrackModa
 import { BgFraming } from '@renderer/components/BgFraming'
 import { Splash } from '@renderer/components/Splash'
 import { DynamicCoverGlow, useDynamicThemeSync } from '@renderer/components/DynamicCoverGlow'
-import { MobileSlotActiveContext } from '@renderer/mobileChrome'
+import {
+  hasMobileOverlay,
+  MobileSlotActiveContext,
+  subscribeMobileChrome
+} from '@renderer/mobileChrome'
 import { BottomTabs } from './shell/BottomTabs'
 import { PlayerDock } from './shell/PlayerDock'
 import { MobilePageChrome } from './shell/MobilePageChrome'
+import { MobileFullPlayer } from './shell/MobileFullPlayer'
 import { TokenSheet } from './shell/TokenSheet'
 import { installMediaSession } from './api/mediaSession'
 import { installResolvePrefetch } from './api/resolveCache'
@@ -252,13 +256,16 @@ export function MobileApp(): JSX.Element {
     return () => clearTimeout(timer)
   }, [activeTransitionSeq])
 
+  const overlayOpen = useSyncExternalStore(subscribeMobileChrome, hasMobileOverlay)
+
   const chromeHidden =
     !splashDone ||
     lyricsOpen ||
     eqOpen ||
     radioSetupOpen ||
     framingOpen ||
-    altSourceOpen
+    altSourceOpen ||
+    overlayOpen
 
   const renderPageContent = (s: Source): JSX.Element =>
     s === 'home' ? (
@@ -378,7 +385,7 @@ export function MobileApp(): JSX.Element {
       <PlayerDock chromeHidden={chromeHidden} />
       <BottomTabs chromeHidden={chromeHidden} />
 
-      {lyricsOpen && <LyricsView />}
+      {lyricsOpen && <MobileFullPlayer />}
       {/* After Settings on purpose: it is opened FROM Settings, and with both being
           full-bleed sheets at z-index 60 the later sibling is the one on top. */}
       {eqOpen && <Equalizer />}

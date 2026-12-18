@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { usePlayer } from '../store'
 import { MoreIcon, RadioIcon, SearchIcon, CloseIcon, CheckIcon, PlusIcon } from './Icons'
 import { useT } from '../i18n'
-import { isMobileShell } from '../mobileChrome'
+import { isMobileShell, useMobileOverlay } from '../mobileChrome'
 import { useCover } from '../cover'
 import type { Track } from '@shared/types'
 
@@ -36,14 +36,16 @@ export function PlaylistMenu({ track }: { track: Track }): JSX.Element {
   const phone = isMobileShell()
   const cover = useCover(track)
 
+  useMobileOverlay(phone && open)
+
   useEffect(() => {
-    if (!open) return
+    if (!open || phone) return
     function onDoc(e: MouseEvent): void {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
     }
     document.addEventListener('mousedown', onDoc)
     return () => document.removeEventListener('mousedown', onDoc)
-  }, [open])
+  }, [open, phone])
 
   function toggle(playlistId: string, has: boolean): void {
     if (has) removeFromPlaylist(playlistId, track.id)

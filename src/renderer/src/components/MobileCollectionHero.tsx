@@ -1,27 +1,7 @@
-import { useContext, useEffect, useRef, type ReactNode } from 'react'
+import { type ReactNode } from 'react'
 import { useT } from '../i18n'
 import { handleCoverError, useCachedCoverUrl } from '../cover'
 import { PlayIcon, SearchIcon } from './Icons'
-import {
-  MobileSlotActiveContext,
-  setMobileFilterElement
-} from '../mobileChrome'
-
-function isNativeIOSFilterOwned(): boolean {
-  try {
-    const w = window as unknown as {
-      Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string }
-      webkit?: { messageHandlers?: { latencyAudio?: unknown } }
-    }
-    return Boolean(
-      w.Capacitor?.isNativePlatform?.() &&
-        w.Capacitor?.getPlatform?.() === 'ios' &&
-        w.webkit?.messageHandlers?.latencyAudio
-    )
-  } catch {
-    return false
-  }
-}
 
 export interface MobileCollectionHeroProps {
   cover?: string
@@ -66,19 +46,6 @@ export function MobileCollectionHero({
 }: MobileCollectionHeroProps): JSX.Element {
   const t = useT()
   const cachedCover = useCachedCoverUrl(cover)
-  const slotActive = useContext(MobileSlotActiveContext)
-  const filterSlotRef = useRef<HTMLDivElement>(null)
-  const ownerRef = useRef<symbol | null>(null)
-  if (!ownerRef.current) ownerRef.current = Symbol('mcolFilter')
-  const nativeIOS = isNativeIOSFilterOwned()
-
-  useEffect(() => {
-    if (!slotActive || !filter) return
-    const owner = ownerRef.current!
-    setMobileFilterElement(filterSlotRef.current, owner)
-    return () => setMobileFilterElement(null, owner)
-  }, [slotActive, Boolean(filter)])
-
   const resolvedCover = cachedCover || cover
 
   return (
@@ -147,10 +114,7 @@ export function MobileCollectionHero({
       {children}
 
       {filter && (
-        <div
-          ref={filterSlotRef}
-          className={`mcol-filter-slot ${nativeIOS ? 'is-native-slot' : ''}`}
-        >
+        <div className="mcol-filter-slot">
           <div className="mcol-filter-glass">
             <SearchIcon size={16} />
             <input

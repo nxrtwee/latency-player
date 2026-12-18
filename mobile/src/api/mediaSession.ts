@@ -78,6 +78,15 @@ function installNativeIOS(): void {
           void get().toggleLike(current)
         }
       }
+    } else if (name === 'remoteSeek') {
+      const pos = typeof evt.position === 'number' && Number.isFinite(evt.position) ? Math.max(0, evt.position) : null
+      if (pos !== null) {
+        if (evt.nativeHandled) {
+          usePlayer.setState({ positionSec: pos })
+        } else {
+          get().seek(pos)
+        }
+      }
     }
   }
 
