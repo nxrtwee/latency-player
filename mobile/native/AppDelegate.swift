@@ -4610,6 +4610,12 @@ final class NativeFullPlayerOverlay: UIView {
     private var overlayVisible = false
     private var transportShown = false
     private var currentProvider = ""
+    private var lastTransportSize: CGSize = .zero
+    private var lastPlayingState: Bool?
+    private var lastLikedState: Bool?
+    private var lastShuffleState: Bool?
+    private var lastRepeatMode: String?
+    private var lastAccentHex: String?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -4922,33 +4928,60 @@ final class NativeFullPlayerOverlay: UIView {
                 sourceWrap.frame = r
             }
             if let r = Self.rect(from: frames, key: "transport") {
-                if transportWrap.frame != r {
-                    transportWrap.frame = r
+                // Use bounds + center instead of frame because transportWrap animates with a scale transform;
+                // mutating .frame while .transform != .identity corrupts UIKit layout and causes ghost jumping.
+                let newCenter = CGPoint(x: r.midX, y: r.midY)
+                if transportWrap.bounds.size != r.size {
+                    transportWrap.bounds = CGRect(origin: .zero, size: r.size)
                 }
-                let playD = min(82, max(64, r.height))
-                let sideD = min(58, max(46, playD * 0.68))
-                let gap: CGFloat = min(28, max(14, (r.width - playD - sideD * 2) / 2))
-                let totalW = sideD * 2 + playD + gap * 2
-                let startX = (r.width - totalW) / 2
-                let cy = r.height / 2
-                prevWrap.frame = CGRect(x: startX, y: cy - sideD / 2, width: sideD, height: sideD)
-                playWrap.frame = CGRect(x: startX + sideD + gap, y: cy - playD / 2, width: playD, height: playD)
-                nextWrap.frame = CGRect(x: startX + sideD + gap + playD + gap, y: cy - sideD / 2, width: sideD, height: sideD)
+                if transportWrap.center != newCenter {
+                    transportWrap.center = newCenter
+                }
+                if lastTransportSize != r.size {
+                    lastTransportSize = r.size
+                    let playD = min(82, max(64, r.height))
+                    let sideD = min(58, max(46, playD * 0.68))
+                    let gap: CGFloat = min(28, max(14, (r.width - playD - sideD * 2) / 2))
+                    let totalW = sideD * 2 + playD + gap * 2
+                    let startX = (r.width - totalW) / 2
+                    let cy = r.height / 2
+                    prevWrap.frame = CGRect(x: startX, y: cy - sideD / 2, width: sideD, height: sideD)
+                    playWrap.frame = CGRect(x: startX + sideD + gap, y: cy - playD / 2, width: playD, height: playD)
+                    nextWrap.frame = CGRect(x: startX + sideD + gap + playD + gap, y: cy - sideD / 2, width: sideD, height: sideD)
+                }
             }
             layoutIfNeeded()
         }
 
-        shuffleBtn.tintColor = shuffle ? accentColor : .white
-        let repOne = (repeatMode == "one")
-        repeatBtn.setImage(Self.makeRepeatImage(one: repOne), for: .normal)
-        repeatBtn.tintColor = (repeatMode != "off") ? accentColor : .white
+        let accentChanged = (lastAccentHex != accentHex)
+        lastAccentHex = accentHex
 
-        playBtn.setImage(Self.makePlayPauseImage(playing: playing), for: .normal)
-        likeBtn.setImage(Self.makeHeartImage(filled: liked), for: .normal)
-        likeBtn.tintColor = liked ? accentColor : .white
+        if lastShuffleState != shuffle || accentChanged {
+            lastShuffleState = shuffle
+            shuffleBtn.tintColor = shuffle ? accentColor : .white
+        }
+        if lastRepeatMode != repeatMode || accentChanged {
+            lastRepeatMode = repeatMode
+            let repOne = (repeatMode == "one")
+            repeatBtn.setImage(Self.makeRepeatImage(one: repOne), for: .normal)
+            repeatBtn.tintColor = (repeatMode != "off") ? accentColor : .white
+        }
+        if lastPlayingState != playing {
+            lastPlayingState = playing
+            playBtn.setImage(Self.makePlayPauseImage(playing: playing), for: .normal)
+        }
+        if lastLikedState != liked || accentChanged {
+            lastLikedState = liked
+            likeBtn.setImage(Self.makeHeartImage(filled: liked), for: .normal)
+            likeBtn.tintColor = liked ? accentColor : .white
+        }
 
-        sourceTopLabel.text = sourceLabel
-        sourceNameLabel.text = sourceName
+        if sourceTopLabel.text != sourceLabel {
+            sourceTopLabel.text = sourceLabel
+        }
+        if sourceNameLabel.text != sourceName {
+            sourceNameLabel.text = sourceName
+        }
         if currentProvider != sourceProvider {
             currentProvider = sourceProvider
             sourceBadgeIcon.image = Self.makeProviderBadge(provider: sourceProvider)
@@ -4956,17 +4989,21 @@ final class NativeFullPlayerOverlay: UIView {
 
         if transportVisible != transportShown {
             transportShown = transportVisible
+            transportWrap.layer.removeAllAnimations()
             if transportVisible {
-                transportWrap.isHidden = false
+                if transportWrap.isHidden {
+                    transportWrap.alpha = 0
+                    transportWrap.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+                    transportWrap.isHidden = false
+                }
                 transportWrap.isUserInteractionEnabled = true
-                transportWrap.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-                UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                UIView.animate(withDuration: 0.22, delay: 0, options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
                     self.transportWrap.alpha = 1
                     self.transportWrap.transform = .identity
                 }
             } else {
                 transportWrap.isUserInteractionEnabled = false
-                UIView.animate(withDuration: 0.30, delay: 0, options: [.curveEaseIn, .allowUserInteraction]) {
+                UIView.animate(withDuration: 0.28, delay: 0, options: [.beginFromCurrentState, .curveEaseIn, .allowUserInteraction]) {
                     self.transportWrap.alpha = 0
                     self.transportWrap.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
                 } completion: { finished in
@@ -4980,13 +5017,17 @@ final class NativeFullPlayerOverlay: UIView {
 
         if visible != overlayVisible {
             overlayVisible = visible
+            layer.removeAllAnimations()
             if visible {
-                isHidden = false
-                UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                if isHidden {
+                    alpha = 0
+                    isHidden = false
+                }
+                UIView.animate(withDuration: 0.20, delay: 0, options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
                     self.alpha = 1
                 }
             } else {
-                UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseIn]) {
+                UIView.animate(withDuration: 0.16, delay: 0, options: [.beginFromCurrentState, .curveEaseIn]) {
                     self.alpha = 0
                 } completion: { finished in
                     if finished && !self.overlayVisible {

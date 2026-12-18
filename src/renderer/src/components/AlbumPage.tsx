@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { usePlayer } from '../store'
 import { useT } from '../i18n'
 import { formatTotal } from '../util'
-import { PlayIcon, ShuffleIcon, ClockIcon, PlusIcon, CheckIcon, QueueIcon } from './Icons'
+import { PlayIcon, ShuffleIcon, ClockIcon, PlusIcon, CheckIcon, QueueIcon, SearchIcon } from './Icons'
 import { TrackRow } from './TrackRow'
 import { ProviderBadge } from './ProviderBadge'
 import { ListMenu } from './ListMenu'
@@ -28,11 +28,12 @@ export function AlbumPage(): JSX.Element {
   const [textQuery, setTextQuery] = useState('')
 
   const phone = isMobileShell()
+  const skin = usePlayer((s) => s.skin)
   const rawCover = album ? album.cover || tracks.find((tr) => tr.artwork)?.artwork : undefined
   const cover = useCachedCoverUrl(rawCover)
 
   const filteredTracks = useMemo(() => {
-    if (!phone) return tracks
+    if (!phone && skin !== 'liquid') return tracks
     const q = textQuery.trim().toLowerCase()
     if (!q) return tracks
     return tracks.filter(
@@ -40,7 +41,7 @@ export function AlbumPage(): JSX.Element {
         tr.title.toLowerCase().includes(q) ||
         (tr.artist || '').toLowerCase().includes(q)
     )
-  }, [phone, tracks, textQuery])
+  }, [phone, skin, tracks, textQuery])
 
   const dlBusy = tracks.some((tr) => downloading.includes(tr.id))
   const dlPending = tracks.filter((tr) => tr.providerId !== 'local' && !offlineIds.includes(tr.id))
@@ -146,6 +147,12 @@ export function AlbumPage(): JSX.Element {
       ) : (
         <>
           <div className="ph-aurora" />
+          {skin === 'liquid' && (
+            <div className="liq-hero-backdrop" aria-hidden="true">
+              {cover && <img key={cover} src={cover} alt="" />}
+              <div className="liq-hero-scrim" />
+            </div>
+          )}
 
           <header className="ph">
             <div className="ph-cover">
@@ -227,6 +234,19 @@ export function AlbumPage(): JSX.Element {
               </div>
             </div>
           </header>
+          {skin === 'liquid' && tracks.length > 0 && (
+            <div className="tl-toolbar">
+              <div className="search-box">
+                <SearchIcon size={16} />
+                <input
+                  className="search"
+                  placeholder={t('filterTracks')}
+                  value={textQuery}
+                  onChange={(e) => setTextQuery(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
         </>
       )}
 

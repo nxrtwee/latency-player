@@ -86,7 +86,9 @@ export function ExplorePage(): JSX.Element {
   const searchHistory = usePlayer((s) => s.searchHistory)
   const clearSearchHistory = usePlayer((s) => s.clearSearchHistory)
   const lang = usePlayer((s) => s.lang)
+  const skin = usePlayer((s) => s.skin)
   const phone = isMobileShell()
+  const isLiquidSearch = phone || skin === 'liquid'
   const t = useT()
   // Status strings ("Searching {p}…") name the active provider.
   const providerName =
@@ -209,8 +211,8 @@ export function ExplorePage(): JSX.Element {
   const POPULAR_QUERIES = ['lo-fi hip hop', 'phonk', 'drum and bass', 'chill', 'synthwave', 'jazz', 'house', 'ambient', 'remix', 'lofi']
 
   return (
-    <section className={`tracklist explore${phone ? ' mex-page' : ''}`}>
-      {phone ? (
+    <section className={`tracklist explore${phone ? ' mex-page' : skin === 'liquid' ? ' lex-page' : ''}`}>
+      {isLiquidSearch ? (
         <div className="mex-head">
           <div className="mex-aurora" aria-hidden="true" />
           <div className="mex-title-wrap">

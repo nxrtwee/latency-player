@@ -736,20 +736,24 @@ export function MobileFullPlayer(): JSX.Element {
     accentHex
   ])
 
+  const sendNativeRef = useRef(sendNativeOverlayState)
+  sendNativeRef.current = sendNativeOverlayState
+
   useLayoutEffect(() => {
     sendNativeOverlayState()
   }, [sendNativeOverlayState])
 
   useEffect(() => {
     if (!nativeIOS) return
-    const ro = new ResizeObserver(() => sendNativeOverlayState())
+    const onGeometry = (): void => sendNativeRef.current()
+    const ro = new ResizeObserver(onGeometry)
     if (closeSlotRef.current) ro.observe(closeSlotRef.current)
     if (sourceSlotRef.current) ro.observe(sourceSlotRef.current)
     if (transportSlotRef.current) ro.observe(transportSlotRef.current)
-    window.addEventListener('resize', sendNativeOverlayState)
+    window.addEventListener('resize', onGeometry)
     return () => {
       ro.disconnect()
-      window.removeEventListener('resize', sendNativeOverlayState)
+      window.removeEventListener('resize', onGeometry)
       syncNativeFullPlayer({
         visible: false,
         transportVisible: false,
@@ -763,7 +767,7 @@ export function MobileFullPlayer(): JSX.Element {
         accentHex: '#ff2e54'
       })
     }
-  }, [nativeIOS, sendNativeOverlayState])
+  }, [nativeIOS])
 
   useEffect(() => {
     if (!nativeIOS) return

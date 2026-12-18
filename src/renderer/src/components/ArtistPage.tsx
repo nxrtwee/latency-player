@@ -103,6 +103,7 @@ export function ArtistPage(): JSX.Element {
   const downloadAll = usePlayer((s) => s.downloadAll)
   const downloading = usePlayer((s) => s.downloading)
   const offlineIds = usePlayer((s) => s.offlineIds)
+  const skin = usePlayer((s) => s.skin)
   const phone = isMobileShell()
 
   function play(index: number): void {
@@ -197,6 +198,12 @@ export function ArtistPage(): JSX.Element {
       ) : (
         <>
           <div className="ph-aurora" />
+          {skin === 'liquid' && (
+            <div className="liq-hero-backdrop" aria-hidden="true">
+              {heroAvatarSrc && <img key={heroAvatarSrc} src={heroAvatarSrc} alt="" />}
+              <div className="liq-hero-scrim" />
+            </div>
+          )}
 
           <header className="ph artist-head">
             <div className="artist-avatar">

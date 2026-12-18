@@ -106,6 +106,7 @@ export function TrackList(): JSX.Element {
   // A user can pin a custom header image per tab/playlist; else fall back to the
   // first track's artwork. Keyed by source name (system tabs) or playlist id.
   const tabKey = source === 'playlist' ? selectedPlaylistId ?? '' : source
+  const skin = usePlayer((s) => s.skin)
   const canCustomizeCover =
     !!tabKey && ['likes', 'recent', 'local', 'offline', 'playlist'].includes(source)
   const customTabCover = customTabCovers[tabKey]
@@ -240,6 +241,12 @@ export function TrackList(): JSX.Element {
       ) : (
         <>
           <div className="ph-aurora" />
+          {skin === 'liquid' && (
+            <div className="liq-hero-backdrop" aria-hidden="true">
+              {headerCover && <img key={headerCover} src={headerCover} alt="" />}
+              <div className="liq-hero-scrim" />
+            </div>
+          )}
 
           <header className="ph">
             <div className="ph-cover">

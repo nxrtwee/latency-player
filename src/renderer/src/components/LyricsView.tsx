@@ -19,6 +19,7 @@ import { extractPalette, type Palette } from '../palette'
 import { handleCoverError, useCover } from '../cover'
 import { COARSE_POINTER } from '../touch'
 import { SyncEditor } from './SyncEditor'
+import { DesktopLiquidPlayer } from './DesktopLiquidPlayer'
 import { FsQueue } from './FsQueue'
 import { ArtistLinks } from './ArtistLinks'
 import {
@@ -217,6 +218,7 @@ export function LyricsView(): JSX.Element {
   // EQ without leaving the player. Read at render time — the mobile bundle adds
   // `html.m` after its module graph is evaluated.
   const isPhoneShell = document.documentElement.classList.contains('m')
+  const skin = usePlayer((s) => s.skin)
   const setEqOpen = usePlayer((s) => s.setEqOpen)
   const eqOpen = usePlayer((s) => s.eqOpen)
   const playbackSpeed = usePlayer((s) => s.playbackSpeed)
@@ -883,6 +885,54 @@ export function LyricsView(): JSX.Element {
   // A per-track karaoke background takes precedence over the global one.
   const hasKaraokeBg = !!karaokeBg
   const fsHasBg = hasKaraokeBg || showFsBg
+
+  if (skin === 'liquid' && !COARSE_POINTER && !isPhoneShell) {
+    return (
+      <DesktopLiquidPlayer
+        track={track}
+        cover={cover}
+        palette={palette}
+        closing={closing}
+        requestClose={requestClose}
+        lyrics={lyrics}
+        karyLines={karyLines}
+        plainLines={plainLines}
+        status={status}
+        showPicker={showPicker}
+        setShowPicker={setShowPicker}
+        candidates={candidates}
+        manualTitle={manualTitle}
+        setManualTitle={setManualTitle}
+        manualArtist={manualArtist}
+        setManualArtist={setManualArtist}
+        executeManualSearch={executeManualSearch}
+        selectCandidate={selectCandidate}
+        openPickerManual={openPickerManual}
+        onRefreshLyrics={() => {
+          forceRef.current = true
+          setReloadKey((k) => k + 1)
+        }}
+        isManual={isManual}
+        removeManual={removeManual}
+        editing={editing}
+        setEditing={setEditing}
+        seedText={seedText}
+        onSavedSync={() => {
+          setEditing(false)
+          setReloadKey((k) => k + 1)
+        }}
+        karaokeBg={karaokeBg}
+        isPerTrackBg={isPerTrackBg}
+        showFsBg={showFsBg}
+        bgReady={bgReady}
+        customBg={customBg}
+        bgKind={bgKind}
+        bgPosX={bgPosX}
+        bgPosY={bgPosY}
+        bgZoom={bgZoom}
+      />
+    )
+  }
 
   return (
     <div

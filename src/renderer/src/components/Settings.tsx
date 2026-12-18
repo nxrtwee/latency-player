@@ -200,6 +200,8 @@ export function Settings(): JSX.Element {
   const setBgScope = usePlayer((s) => s.setBgScope)
   const compact = usePlayer((s) => s.compact)
   const setCompact = usePlayer((s) => s.setCompact)
+  const borderless = usePlayer((s) => s.borderless)
+  const setBorderless = usePlayer((s) => s.setBorderless)
   const autoSource = usePlayer((s) => s.autoSource)
   const setAutoSource = usePlayer((s) => s.setAutoSource)
   const spotifyStreamSource = usePlayer((s) => s.spotifyStreamSource)
@@ -359,6 +361,9 @@ export function Settings(): JSX.Element {
   const [mobileCat, setMobileCat] = useState<
     null | 'appearance' | 'playback' | 'services' | 'storage' | 'routing' | 'about'
   >(null)
+  const [liquidCat, setLiquidCat] = useState<
+    'all' | 'appearance' | 'playback' | 'services' | 'storage' | 'routing' | 'hotkeys' | 'discord' | 'about'
+  >('appearance')
   const bodyRef = useRef<HTMLDivElement>(null)
 
   // Discord Rich Presence config lives in the main process (a small JSON file).
@@ -505,29 +510,37 @@ export function Settings(): JSX.Element {
                     >
                       nextgen
                     </button>
+                    <button
+                      className={skin === 'liquid' ? 'active' : ''}
+                      onClick={() => setSkin('liquid')}
+                    >
+                      liquid
+                    </button>
                   </div>
                 </div>
 
-                <div className="set-row">
-                  <div>
-                    <span className="set-row-title">{t('visual')}</span>
-                    <span className="set-row-sub">{t('visualSub')}</span>
+                {skin !== 'liquid' && (
+                  <div className="set-row">
+                    <div>
+                      <span className="set-row-title">{t('visual')}</span>
+                      <span className="set-row-sub">{t('visualSub')}</span>
+                    </div>
+                    <div className="mix-toggle">
+                      <button
+                        className={visual === 'default' ? 'active' : ''}
+                        onClick={() => setVisual('default')}
+                      >
+                        {t('visualDefault')}
+                      </button>
+                      <button
+                        className={visual === 'universal' ? 'active' : ''}
+                        onClick={() => setVisual('universal')}
+                      >
+                        {t('visualUniversal')}
+                      </button>
+                    </div>
                   </div>
-                  <div className="mix-toggle">
-                    <button
-                      className={visual === 'default' ? 'active' : ''}
-                      onClick={() => setVisual('default')}
-                    >
-                      {t('visualDefault')}
-                    </button>
-                    <button
-                      className={visual === 'universal' ? 'active' : ''}
-                      onClick={() => setVisual('universal')}
-                    >
-                      {t('visualUniversal')}
-                    </button>
-                  </div>
-                </div>
+                )}
               </>
             )}
 
@@ -634,7 +647,7 @@ export function Settings(): JSX.Element {
               </div>
             )}
 
-            {skin === 'nextgen' && (
+            {(skin === 'nextgen' || skin === 'liquid') && (
               /* `set-row-barw` is a styling hook, not a variant: the phone build
                  docks the capsule between two fixed insets, so this slider has
                  nothing to move and portrait.css hides the row by that class. */
@@ -657,7 +670,7 @@ export function Settings(): JSX.Element {
               </div>
             )}
 
-            {skin === 'nextgen' && (
+            {(skin === 'nextgen' || skin === 'liquid') && (
               /* Same hook, stronger reason: the phone pins the capsule height and
                  relies on this pref staying <=72 (that is what keeps the seek row
                  a draggable slider instead of nextgen's unseekable waveform). */
@@ -745,6 +758,14 @@ export function Settings(): JSX.Element {
                 <span className="set-row-sub">{t('compactSub')}</span>
               </div>
               <Toggle checked={compact} onChange={setCompact} />
+            </div>
+
+            <div className="set-row">
+              <div>
+                <span className="set-row-title">{t('borderlessTitle')}</span>
+                <span className="set-row-sub">{t('borderlessSub')}</span>
+              </div>
+              <Toggle checked={borderless} onChange={setBorderless} />
             </div>
 
             <div className="set-row">
@@ -1841,7 +1862,7 @@ export function Settings(): JSX.Element {
               process relaunch have no phone counterpart, so the mobile bridge
               omits `relaunchApp` and this whole block disappears there. */}
           {typeof window.api?.relaunchApp === 'function' && (
-            <section className="set-block">
+            <section className="set-block" data-mcat="storage">
               <div className="set-label">{t('system')}</div>
               <div className="set-row">
                 <div>
@@ -1932,7 +1953,7 @@ export function Settings(): JSX.Element {
 
           {/* Hotkeys — desktop only (global shortcuts + mouse side-buttons). */}
           {typeof window.api?.setGlobalHotkeys === 'function' && (
-            <section className="set-block">
+            <section className="set-block" data-mcat="hotkeys">
               <div className="set-label">{t('hotkeys')}</div>
               <div className="set-row col">
                 <span className="set-row-sub">{t('hotkeysSub')}</span>
@@ -1944,7 +1965,7 @@ export function Settings(): JSX.Element {
           {/* Discord RPC — desktop only (the presence handshake lives in the
               Electron main process); `hasDiscord` is false on the phone build. */}
           {hasDiscord && (
-            <section className="set-block">
+            <section className="set-block" data-mcat="discord">
               <div className="set-label">{t('discord')}</div>
               <div className="set-row">
                 <div>
@@ -2021,7 +2042,7 @@ export function Settings(): JSX.Element {
               <div className="mset-hero-meta">
                 <span className="mset-hero-name">Latency</span>
                 <span className="mset-hero-ver">
-                  {ru ? 'Версия 1.8.1' : 'Version 1.8.1'}
+                  {ru ? 'Версия 1.9.0' : 'Version 1.9.0'}
                 </span>
               </div>
               <ChevronRightIcon size={18} />
@@ -2208,6 +2229,97 @@ export function Settings(): JSX.Element {
             </div>
           </div>
         )}
+      </div>
+    )
+  }
+
+  if (skin === 'liquid') {
+    const liquidNavItems: {
+      id: typeof liquidCat
+      label: string
+      badge?: string
+      icons?: JSX.Element
+    }[] = [
+      { id: 'appearance', label: t('appearance'), badge: gfxBadgeLabel },
+      { id: 'playback', label: t('playback') },
+      {
+        id: 'services',
+        label: ru ? 'Сервисы' : 'Services',
+        icons: (
+          <span className="lset-svc-dots" aria-hidden="true">
+            <RealSpotifyIcon size={13} />
+            <RealYouTubeMusicIcon size={13} />
+            <RealYandexMusicIcon size={13} />
+            <RealSoundCloudIcon size={13} />
+          </span>
+        )
+      },
+      { id: 'storage', label: t('storage'), badge: offlineCount > 0 ? String(offlineCount) : undefined },
+      ...(hasRouting ? [{ id: 'routing' as const, label: t('smartRoutingTitle') }] : []),
+      ...(typeof window.api?.setGlobalHotkeys === 'function'
+        ? [{ id: 'hotkeys' as const, label: t('hotkeys') }]
+        : []),
+      ...(hasDiscord ? [{ id: 'discord' as const, label: t('discord') }] : []),
+      { id: 'about', label: t('about') },
+      { id: 'all', label: ru ? 'Все разделы' : 'All settings' }
+    ]
+
+    return (
+      <div className={`modal-backdrop ${closing ? 'closing' : ''}`} onMouseDown={close}>
+        <div className="modal settings-modal lset-modal" onMouseDown={(e) => e.stopPropagation()}>
+          <aside className="lset-sidebar">
+            <div className="lset-brand">
+              <div className="lset-brand-logo">
+                <Logo size={26} />
+              </div>
+              <div className="lset-brand-meta">
+                <strong>Latency</strong>
+                <span>{ru ? 'Версия 1.9.0 · Liquid' : 'Version 1.9.0 · Liquid'}</span>
+              </div>
+            </div>
+
+            <div className="lset-nav" role="tablist" aria-orientation="vertical">
+              {liquidNavItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={liquidCat === item.id}
+                  className={`lset-nav-item ${liquidCat === item.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setLiquidCat(item.id)
+                    if (bodyRef.current) bodyRef.current.scrollTop = 0
+                  }}
+                >
+                  <span className="lset-nav-label">{item.label}</span>
+                  {item.icons}
+                  {item.badge && <span className="lset-nav-badge">{item.badge}</span>}
+                </button>
+              ))}
+            </div>
+          </aside>
+
+          <div className="lset-main">
+            <div className="modal-head lset-head">
+              <h2>
+                {liquidNavItems.find((x) => x.id === liquidCat)?.label ?? t('settings')}
+              </h2>
+              <button className="icon-btn" onClick={close} title="Close">
+                <CloseIcon size={18} />
+              </button>
+            </div>
+
+            <div
+              className="modal-body lset-body"
+              data-lcat={liquidCat}
+              ref={bodyRef}
+              onMouseDown={grabScroll}
+            >
+              {settingsSections}
+            </div>
+            <OverlayScrollbar scrollRef={bodyRef} />
+          </div>
+        </div>
       </div>
     )
   }

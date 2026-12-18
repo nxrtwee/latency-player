@@ -330,6 +330,7 @@ interface PlayerState {
   // Frame-rate cap for the in-app visualizer/animations. 15–120; 120 = uncapped.
   fpsLimit: number
   disableVisualizers: boolean
+  borderless: boolean
   coverCacheScope: CoverCacheScope
   customAccent: string
   customBg: string | null
@@ -556,6 +557,7 @@ interface PlayerState {
   setGraphics: (g: string) => void
   setFpsLimit: (n: number) => void
   setDisableVisualizers: (v: boolean) => void
+  setBorderless: (v: boolean) => void
   setCoverCacheScope: (scope: CoverCacheScope) => void
   clearCoverCache: () => Promise<void>
   setCustomAccent: (hex: string) => void
@@ -2264,7 +2266,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     // chose oldgen. Any legacy value (incl. the removed 'postgen') → nextgen.
     skin: (() => {
       const v = localStorage.getItem('lp.skin')
-      return v === 'oldgen' ? v : 'nextgen'
+      return v === 'oldgen' || v === 'liquid' ? v : 'nextgen'
     })(),
     // Visual layer (orthogonal to skin). Legacy postgen users effectively wanted
     // this look — but we don't auto-migrate; default everyone to 'default'.
@@ -2281,6 +2283,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       return Number.isFinite(n) && n >= 15 && n <= 120 ? n : 60
     })(),
     disableVisualizers: localStorage.getItem('lp.disableVisualizers') === '1',
+    borderless: localStorage.getItem('lp.borderless') === '1',
     coverCacheScope: getCoverCacheScope(),
     customAccent: localStorage.getItem('lp.customAccent') || '#ff2e54',
     customBg: localStorage.getItem('lp.bg'),
@@ -3470,7 +3473,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
 
     setSkin(skin) {
-      const v = skin === 'oldgen' ? 'oldgen' : 'nextgen'
+      const v = skin === 'oldgen' ? 'oldgen' : skin === 'liquid' ? 'liquid' : 'nextgen'
       set({ skin: v })
       try {
         localStorage.setItem('lp.skin', v)
@@ -3513,6 +3516,15 @@ export const usePlayer = create<PlayerState>((set, get) => {
       set({ disableVisualizers: v })
       try {
         localStorage.setItem('lp.disableVisualizers', v ? '1' : '0')
+      } catch {
+        /* ignore */
+      }
+    },
+
+    setBorderless(v) {
+      set({ borderless: v })
+      try {
+        localStorage.setItem('lp.borderless', v ? '1' : '0')
       } catch {
         /* ignore */
       }

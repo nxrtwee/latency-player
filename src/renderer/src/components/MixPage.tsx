@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { usePlayer } from '../store'
 import { useT } from '../i18n'
 import { formatTotal } from '../util'
-import { PlayIcon, ShuffleIcon, ClockIcon, RadioIcon } from './Icons'
+import { PlayIcon, ShuffleIcon, ClockIcon, RadioIcon, SearchIcon } from './Icons'
 import { TrackRow } from './TrackRow'
 import { MobileCollectionHero } from './MobileCollectionHero'
 import { isMobileShell, useMobileChrome } from '../mobileChrome'
@@ -19,9 +19,10 @@ export function MixPage(): JSX.Element {
   const [textQuery, setTextQuery] = useState('')
 
   const phone = isMobileShell()
+  const skin = usePlayer((s) => s.skin)
   const rawTracks = mix?.tracks ?? []
   const tracks = useMemo(() => {
-    if (!phone) return rawTracks
+    if (!phone && skin !== 'liquid') return rawTracks
     const q = textQuery.trim().toLowerCase()
     if (!q) return rawTracks
     return rawTracks.filter(
@@ -29,7 +30,7 @@ export function MixPage(): JSX.Element {
         tr.title.toLowerCase().includes(q) ||
         (tr.artist || '').toLowerCase().includes(q)
     )
-  }, [phone, rawTracks, textQuery])
+  }, [phone, skin, rawTracks, textQuery])
 
   const dlBusy = rawTracks.some((tr) => downloading.includes(tr.id))
   const dlPending = rawTracks.filter((tr) => tr.providerId !== 'local' && !offlineIds.includes(tr.id))
@@ -101,6 +102,12 @@ export function MixPage(): JSX.Element {
       ) : (
         <>
           <div className="ph-aurora" />
+          {skin === 'liquid' && (
+            <div className="liq-hero-backdrop" aria-hidden="true">
+              {heroCover && <img key={heroCover} src={heroCover} alt="" />}
+              <div className="liq-hero-scrim" />
+            </div>
+          )}
 
           <header className="ph">
             <div className="ph-cover mix-cover">
@@ -132,6 +139,19 @@ export function MixPage(): JSX.Element {
               </div>
             </div>
           </header>
+          {skin === 'liquid' && rawTracks.length > 0 && (
+            <div className="tl-toolbar">
+              <div className="search-box">
+                <SearchIcon size={16} />
+                <input
+                  className="search"
+                  placeholder={t('filterTracks')}
+                  value={textQuery}
+                  onChange={(e) => setTextQuery(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
         </>
       )}
 

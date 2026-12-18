@@ -66,7 +66,7 @@ export function PlayerBar(): JSX.Element {
   // tune; oldgen is the full-width docked bar (no override). --pb-h drives the
   // capsule height / art / visualizer sizing in skin-nextgen.css.
   const barStyle: CSSProperties | undefined =
-    skin === 'nextgen'
+    skin === 'nextgen' || skin === 'liquid'
       ? ({
           width: `${playerBarWidth}%`,
           maxWidth: 'none',
@@ -84,7 +84,7 @@ export function PlayerBar(): JSX.Element {
   // than seeking.
   const compactSeek =
     !COARSE_POINTER &&
-    (disableVisualizers || (skin === 'nextgen' && playerBarHeight <= 72))
+    (disableVisualizers || ((skin === 'nextgen' || skin === 'liquid') && playerBarHeight <= 72))
   // Touch gets neither: the bar is a phone capsule ~350px wide, and there the two
   // timestamps and the visualizer only ever fit by taking the width the track
   // title needed. Both exist full-size one tap deeper (the fullscreen player), so

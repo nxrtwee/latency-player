@@ -13,7 +13,7 @@
 /* ---------- balanced + optimized + performance ---------- */
 /* Film grain uses mix-blend-mode (expensive); drop it. */
 html:is([data-graphics='balanced'], [data-graphics='optimized'], [data-graphics='performance'], [data-hwaccel='0'])
-  [data-skin='nextgen']
+  :is([data-skin='nextgen'], [data-skin='liquid'])
   .app::after {
   display: none;
 }
@@ -36,8 +36,9 @@ html:is([data-graphics='balanced'], [data-graphics='optimized'], [data-graphics=
 /* ---------- optimized + performance ---------- */
 /* Halve the glass blur radius — cheaper to composite, still frosted. The
    nextgen panels (content::before, playerbar) both read from --ng-glass. */
-html:is([data-graphics='optimized'], [data-graphics='performance'])[data-skin='nextgen'] {
+html:is([data-graphics='optimized'], [data-graphics='performance']):is([data-skin='nextgen'], [data-skin='liquid']) {
   --ng-glass: blur(14px) saturate(1.2);
+  --lq-glass: blur(14px) saturate(1.2);
 }
 html:is([data-graphics='optimized'], [data-graphics='performance']) .app.has-bg .playerbar {
   backdrop-filter: blur(6px);
@@ -69,19 +70,20 @@ html:is([data-graphics='optimized'], [data-graphics='performance'])
    Kill glass blur entirely (no backdrop-filter) and drop accent glow shadows.
    Both nextgen tokens resolve to `none`, flattening every panel and glow that
    reads from them in one shot. */
-html:is([data-graphics='performance'], [data-hwaccel='0'])[data-skin='nextgen'] {
+html:is([data-graphics='performance'], [data-hwaccel='0']):is([data-skin='nextgen'], [data-skin='liquid']) {
   --ng-glass: none;
   --ng-accent-glow: none;
+  --lq-glass: none;
 }
 /* Bump panel fills so text stays readable without the frosting. */
-html:is([data-graphics='performance'], [data-hwaccel='0'])[data-skin='nextgen'] .content::before {
+html:is([data-graphics='performance'], [data-hwaccel='0']):is([data-skin='nextgen'], [data-skin='liquid']) .content::before {
   background: linear-gradient(180deg, rgba(20, 16, 34, 0.72), rgba(10, 8, 18, 0.84));
 }
-html:is([data-graphics='performance'], [data-hwaccel='0'])[data-skin='nextgen'] .playerbar {
+html:is([data-graphics='performance'], [data-hwaccel='0']):is([data-skin='nextgen'], [data-skin='liquid']) .playerbar {
   background: rgba(10, 8, 18, 0.9);
 }
 /* Flatten the ambient gradient backdrop to a solid — cheap to composite. */
-html:is([data-graphics='performance'], [data-hwaccel='0'])[data-skin='nextgen'] .app::before {
+html:is([data-graphics='performance'], [data-hwaccel='0']):is([data-skin='nextgen'], [data-skin='liquid']) .app::before {
   background: #060409;
 }
 /* oldgen / custom-bg glass: remove blur, raise fills (use shorthand so any

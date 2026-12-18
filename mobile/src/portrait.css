@@ -5966,10 +5966,37 @@ html.m .mfp-art-fallback {
   color: rgba(255, 255, 255, 0.24);
 }
 
+html.m .mfp-root.is-native-ios {
+  animation: mfpOpenNative 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+html.m .mfp-root.is-native-ios.is-closing {
+  animation: mfpCloseNative 0.20s cubic-bezier(0.4, 0, 1, 1) both;
+}
+@keyframes mfpOpenNative {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes mfpCloseNative {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
 /* On iOS native Liquid Glass owns the floating buttons; DOM slots keep exact layout geometry */
 html.m .mfp-root.is-native-ios .mfp-slot > * {
   opacity: 0;
   pointer-events: none;
+}
+html.m .mfp-root.is-native-ios .mfp-center-stage,
+html.m .mfp-root.is-native-ios .mfp-center-stage.is-visible {
+  transform: translateY(-50%);
+  transition: none;
 }
 
 /* Top floating bar */
@@ -6547,6 +6574,12 @@ html.m .mfp-picker-sheet .lyrics-manual-search {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+html.m[data-borderless='1']
+  :where(*, *::before, *::after):not(.spinner):not([class*='spin']):not(.wave-ring):not(.wave-orb-av):not(svg):not(path):not(circle) {
+  border-color: transparent !important;
+  outline-color: transparent !important;
 }
 
 

@@ -24,7 +24,7 @@ export function WavePage(): JSX.Element {
 
   // nextgen: a constellation of the upcoming covers (each with the artist's
   // initial as a little avatar) orbiting the central logo. Click a cover to play.
-  const orbit = skin === 'nextgen' ? tracks.slice(0, 8) : []
+  const orbit = skin === 'nextgen' || skin === 'liquid' ? tracks.slice(0, 8) : []
 
   function shufflePlay(): void {
     if (!tracks.length) return

@@ -8104,3 +8104,78 @@ html[data-theme='dynamic'][data-skin='nextgen'] .content::before {
 html:is([data-graphics='optimized'], [data-graphics='performance']) .dyn-glow-orbit {
   animation: none;
 }
+
+/* ============================================================================
+   GLOBAL BORDERLESS ENGINE (Soft layered backings without frame borders)
+   ============================================================================ */
+
+html[data-borderless='1'] {
+  --border: transparent;
+  --border-2: transparent;
+  --ng-ring: 0 0 0 0 transparent;
+  --pg-ring: 0 0 0 0 transparent;
+  --lq-spec: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+html[data-borderless='1']
+  :where(*, *::before, *::after):not(.spinner):not([class*='spin']):not(.wave-ring):not(.wave-orb-av):not(svg):not(path):not(circle) {
+  border-color: transparent !important;
+  outline-color: transparent !important;
+}
+
+html[data-borderless='1'] :where(.seg, .seg-group, .perf-grid button:not(.active), .chip:not(.active), .btn-ghost) {
+  background: rgba(255, 255, 255, 0.055);
+}
+
+html[data-borderless='1']
+  :where(
+    .sidebar,
+    .content,
+    .rp-card,
+    .playerbar,
+    .lset-modal,
+    .dlp-queue-pane,
+    .dlp-plain-card,
+    .dlp-picker-glass
+  ) {
+  box-shadow: 0 22px 58px -28px rgba(0, 0, 0, 0.85) !important;
+}
+
+html[data-borderless='1']
+  :where(
+    .home-card,
+    .mix-card,
+    .quick-tile,
+    .lh-wave-card,
+    .lh-likes-pill,
+    .lh-quick-tile,
+    .lib-core-card,
+    .lib-svc-card,
+    .lib-pl-card,
+    .profile-chip,
+    .album-card,
+    .similar-card,
+    .lyric-hit,
+    .set-block,
+    .lyrics-cand-card,
+    .dlp-comment-bubble,
+    .dlp-lyric-bubble
+  ) {
+  box-shadow: 0 14px 36px -22px rgba(0, 0, 0, 0.78) !important;
+}
+
+html[data-borderless='1']
+  :where(
+    .nav-item.active,
+    .lset-nav-item.active,
+    .trow.active,
+    .mex-src-pill.active,
+    .theme-chip.active,
+    .dlp-source-pill.active
+  ) {
+  box-shadow: none !important;
+}
+
+html[data-borderless='1'] :where(.set-input, .lyrics-search-input, .tl-toolbar .search-box, .mex-search-glass) {
+  background: rgba(255, 255, 255, 0.075);
+}

@@ -101,6 +101,7 @@ export function App(): JSX.Element {
   // The image shows in the interface for 'interface' and 'global' scopes.
   const showInterfaceBg = !!customBg && bgScope !== 'fullscreen'
   const compact = usePlayer((s) => s.compact)
+  const borderless = usePlayer((s) => s.borderless)
   const sidebarCollapsed = usePlayer((s) => s.sidebarCollapsed)
   const graphics = usePlayer((s) => s.graphics)
   const hwAccel = usePlayer((s) => s.hwAccel)
@@ -152,18 +153,20 @@ export function App(): JSX.Element {
     const root = document.documentElement
     root.setAttribute('data-theme', theme)
     root.setAttribute('data-skin', skin)
-    root.setAttribute('data-visual', visual)
+    // `liquid` owns its own unified layout and ignores the legacy `visual` toggle.
+    root.setAttribute('data-visual', skin === 'liquid' ? 'default' : visual)
     root.setAttribute('data-graphics', graphics)
     // Software compositing (HW accel off) makes backdrop-filter/blur/grain
     // brutally expensive — flag it so the CSS sheds those heavy effects (else
     // nextgen turns into a slideshow). See perf.css.
     root.setAttribute('data-hwaccel', hwAccel ? '1' : '0')
     root.setAttribute('data-compact', compact ? '1' : '0')
+    root.setAttribute('data-borderless', borderless ? '1' : '0')
     root.setAttribute('data-lyrics', lyricsSize)
     // For the custom/dynamic themes --accent is driven dynamically.
     if (theme === 'custom') root.style.setProperty('--accent', customAccent)
     else if (theme !== 'dynamic') root.style.removeProperty('--accent')
-  }, [theme, skin, visual, graphics, hwAccel, customAccent, compact, lyricsSize])
+  }, [theme, skin, visual, graphics, hwAccel, customAccent, compact, borderless, lyricsSize])
 
   const viewKey =
     source === 'playlist'

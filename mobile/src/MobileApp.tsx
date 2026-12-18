@@ -77,6 +77,7 @@ export function MobileApp(): JSX.Element {
   const theme = usePlayer((s) => s.theme)
   const graphics = usePlayer((s) => s.graphics)
   const lyricsSize = usePlayer((s) => s.lyricsSize)
+  const borderless = usePlayer((s) => s.borderless)
   const compact = usePlayer((s) => s.compact)
   const customAccent = usePlayer((s) => s.customAccent)
   const uiScale = usePlayer((s) => s.uiScale)
@@ -114,10 +115,11 @@ export function MobileApp(): JSX.Element {
     root.setAttribute('data-graphics', graphics)
     root.setAttribute('data-hwaccel', '1')
     root.setAttribute('data-compact', compact ? '1' : '0')
+    root.setAttribute('data-borderless', borderless ? '1' : '0')
     root.setAttribute('data-lyrics', lyricsSize)
     if (theme === 'custom') root.style.setProperty('--accent', customAccent)
     else if (theme !== 'dynamic') root.style.removeProperty('--accent')
-  }, [theme, graphics, compact, lyricsSize, customAccent])
+  }, [theme, graphics, compact, borderless, lyricsSize, customAccent])
 
   // Interface scale — the Settings slider only writes the pref; the viewport
   // rewrite lives in the phone shell (uiScale.ts explains why it is the viewport
